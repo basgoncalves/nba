@@ -1462,8 +1462,20 @@ async function drawLandQ() {
   $("iLaQ").innerHTML = `Each grey line is one of the season's top ${N} field-goal scorers (5+ games); its height in each column is the player's rank in that quarter (1 = top). ` +
     `<b>Points / game</b> = field-goal points scored in that period per game played; <b>eFG%</b> needs 20 attempts in a quarter (5 in the clutch), otherwise ranked last. ` +
     `Clutch = last 5 minutes of the 4th quarter or overtime with the score within 5. Free throws are not in the play-by-play, so they are not counted. ` +
-    `Highlight players in the landscape above (tap a dot or search) to draw them here; with none highlighted it shows the best clutch scorer. Tap a grey line to highlight it.`;
-  $("laQPlot").onclick = e => { const id = e.target.dataset?.q; if (!id) return; la.hi.add(id); drawLand(); };
+    `Highlight players in the landscape above (tap a dot or search) to draw them here; with none highlighted it shows the best clutch scorer. Tap a grey line to highlight it, a coloured one to remove it.`;
+  // tap anywhere: the line nearest the tap is the player (thin lines are hard to hit on a phone); tap a coloured line again to remove it
+  const pts = P.map(p => ({ id: p.id, xy: LQ.map(([k], i) => [X(i), Y(rank[p.id][k])]) }));
+  const segD = (px, py, [ax, ay], [bx, by]) => { const dx = bx - ax, dy = by - ay, t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+    return Math.hypot(px - ax - t * dx, py - ay - t * dy); };
+  $("laQPlot").onclick = e => {
+    const svg = $("laQPlot").querySelector("svg"); if (!svg) return;
+    const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) * W / r.width, py = (e.clientY - r.top) * H / r.height;
+    if (px < X(0) - 20 || px > X(4) + 20) return;
+    let best = null, bd = 1e9;
+    pts.forEach(p => { for (let i = 0; i < 4; i++) { const d = segD(px, py, p.xy[i], p.xy[i + 1]); if (d < bd) { bd = d; best = p.id; } } });
+    if (!best || bd > 14) return;
+    la.hi.has(best) ? la.hi.delete(best) : la.hi.add(best); drawLand();
+  };
 }
 
 async function drawLand() {
