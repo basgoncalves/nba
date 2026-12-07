@@ -259,6 +259,11 @@ addEventListener("DOMContentLoaded", () => {
       <div class="row" id="laTimeRow" style="flex-wrap:nowrap;margin-top:6px"><button id="laPlay" class="chip" aria-label="Play the season">▶</button>
         <input type="range" id="laDate" min="0" max="0" value="0" style="flex:1"><span class="hint" id="laDateLbl" style="min-width:5.5em;text-align:right"></span></div>
       <div id="laPlot" style="margin-top:6px"></div></div>
+    <div class="panel hide" id="laQPanel"><div class="row" style="justify-content:space-between;flex-wrap:nowrap"><h4 style="margin:0" id="laQTitle">Ranked by quarter</h4>
+      <button class="info" data-for="iLaQ" aria-label="About the quarter ranking">i</button></div>
+      <div class="infobox hide" id="iLaQ"></div>
+      <div class="row" style="margin-top:6px"><div id="laQM" class="row"></div><select id="laQN" style="width:auto"><option value="100">top 100</option><option value="200">top 200</option><option value="300" selected>top 300</option></select></div>
+      <div id="laQPlot" style="margin-top:6px"></div></div>
   </section>
 
   <!-- ============ LOAD VIEW ============ -->
@@ -1383,6 +1388,7 @@ async function initLand() {
   $("laSeason").innerHTML = seasons.map(s => `<option>${s}</option>`).join("");
   chips("laMode", [["teams", "Teams"], ["players", "Players"]], la, "mode", () => { la.x = la.y = null; drawLand(); });
   chips("laPeriod", [["season", "Season"], ["last", "Last games"], ["career", "Career"]], la, "period", drawLand);
+  $("laQN").onchange = drawLandQ;
   ["laSeason", "laN", "laMin", "laX", "laY"].forEach(id => $(id).onchange = () => { if (id === "laX") la.x = $(id).value; if (id === "laY") la.y = $(id).value; drawLand(); });
   $("laFind").onchange = () => { const v = $("laFind").value.trim(); const m = la.pts.find(p => p.n.toLowerCase() === v.toLowerCase()) || la.pts.find(p => p.n.toLowerCase().includes(v.toLowerCase()));
     if (m) la.hi.add(m.id); $("laFind").value = ""; drawLand(); };
@@ -1417,6 +1423,49 @@ async function laEntities(upto) {
   return Object.entries(by).map(([id, rs]) => { const use = la.period === "last" ? rs.slice(-N) : rs, A = { id, label: d.names[id][0], team: d.names[id][1] };
     use.forEach(r => add(A, r, d.cols)); A.ngames = A.n; return A; });
 }
+// ---------- players ranked by how well they score in each quarter and in the clutch (bump chart) ----------
+const laq = { m: "ppg" };
+const LQ = [["q1", "1st Q"], ["q2", "2nd Q"], ["q3", "3rd Q"], ["q4", "4th Q"], ["clutch", "Clutch"]];
+async function drawLandQ() {
+  const show = la.mode === "players" && la.period !== "career";
+  $("laQPanel").classList.toggle("hide", !show);
+  if (!show) return;
+  chips("laQM", [["ppg", "Points / game"], ["efg", "eFG%"]], laq, "m", drawLandQ);
+  let d; try { d = await laGet(`data/land/quarters_${$("laSeason").value}.json`); } catch (e) { $("laQPlot").innerHTML = '<div class="hint">No quarter data for this season yet.</div>'; return; }
+  const ci = c => d.cols.indexOf(c) + 3, N = +$("laQN").value;
+  const P = Object.entries(d.players).map(([id, r]) => {
+    const v = k => ({ pts: r[ci(k + "_pts")], fga: r[ci(k + "_fga")], fgm: r[ci(k + "_fgm")] });
+    return { id, n: r[0], t: r[1], g: r[2], tot: LQ.slice(0, 4).reduce((a, [k]) => a + v(k).pts, 0), v };
+  }).filter(p => p.g >= 5).sort((a, b) => b.tot - a.tot).slice(0, N);
+  // value per period: FG points per game, or eFG% (needs some attempts, else ranked last)
+  const val = (p, k) => { const x = p.v(k); return laq.m === "ppg" ? x.pts / p.g : x.fga >= (k === "clutch" ? 5 : 20) ? 100 * x.pts / 2 / x.fga : -1; };
+  const rank = {}; LQ.forEach(([k]) => [...P].sort((a, b) => val(b, k) - val(a, k)).forEach((p, i) => (rank[p.id] = rank[p.id] || {})[k] = i + 1));
+  const W = 640, H = 560, top = 34, bot = 26, X = i => 34 + i * (W - 120) / 4, Y = r => top + (H - top - bot) * (r - 1) / Math.max(1, P.length - 1);
+  let g = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">`;
+  LQ.forEach(([k, l], i) => { g += `<line x1="${X(i)}" x2="${X(i)}" y1="${top - 6}" y2="${H - bot + 6}" stroke="var(--line)"/><text x="${X(i)}" y="${top - 14}" text-anchor="middle" font-size="14" font-weight="700" fill="var(--text)">${l}</text>`; });
+  const line = p => LQ.map(([k], i) => `${i ? "L" : "M"}${X(i)} ${Y(rank[p.id][k]).toFixed(1)}`).join("");
+  P.forEach(p => { if (!la.hi.has(p.id)) g += `<path d="${line(p)}" fill="none" stroke="var(--dim)" stroke-opacity=".18" stroke-width="1" data-q="${p.id}"/>`; });
+  // highlighted: the landscape's highlighted players, else the best clutch scorer
+  let hi = P.filter(p => la.hi.has(p.id));
+  if (!hi.length && P.length) hi = [[...P].sort((a, b) => rank[a.id].clutch - rank[b.id].clutch)[0]];
+  const cols = ["var(--b)", "var(--a)", "#3ddc84", "#c77dff", "#f5e04a"];
+  hi.forEach((p, j) => {
+    const c = cols[j % cols.length];
+    g += `<path d="${line(p)}" fill="none" stroke="${c}" stroke-width="3.5"/>`;
+    LQ.forEach(([k], i) => { const y = Y(rank[p.id][k]);
+      g += `<rect x="${X(i) - 19}" y="${y - 11}" width="38" height="22" rx="11" fill="#111" stroke="${c}" stroke-width="2"/><text x="${X(i)}" y="${y + 5}" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">${rank[p.id][k]}</text>`; });
+    g += `<text x="${X(4) + 24}" y="${Y(rank[p.id].clutch) + 5}" font-size="12" fill="${c}">${esc(p.n.split(" ").slice(-1)[0])}</text>`;
+  });
+  g += `</svg>`;
+  $("laQPlot").innerHTML = g + `<div class="hint" style="margin-top:4px">${hi.map(p => `<b>${esc(p.n)}</b> ${p.t}: ${LQ.map(([k, l]) => `${l} ${val(p, k) < 0 ? "–" : val(p, k).toFixed(1)}`).join(" · ")}`).join("<br>")}</div>`;
+  $("laQTitle").textContent = `Top ${P.length} scorers ranked by quarter · ${$("laSeason").value}`;
+  $("iLaQ").innerHTML = `Each grey line is one of the season's top ${N} field-goal scorers (5+ games); its height in each column is the player's rank in that quarter (1 = top). ` +
+    `<b>Points / game</b> = field-goal points scored in that period per game played; <b>eFG%</b> needs 20 attempts in a quarter (5 in the clutch), otherwise ranked last. ` +
+    `Clutch = last 5 minutes of the 4th quarter or overtime with the score within 5. Free throws are not in the play-by-play, so they are not counted. ` +
+    `Highlight players in the landscape above (tap a dot or search) to draw them here; with none highlighted it shows the best clutch scorer. Tap a grey line to highlight it.`;
+  $("laQPlot").onclick = e => { const id = e.target.dataset?.q; if (!id) return; la.hi.add(id); drawLand(); };
+}
+
 async function drawLand() {
   const M = la.mode === "teams" ? LA_T : LA_P;
   if (!la.x || !M[la.x]) la.x = LA_DEF[la.mode][0]; if (!la.y || !M[la.y]) la.y = LA_DEF[la.mode][1];
@@ -1493,7 +1542,7 @@ async function drawLand() {
   };
   $("laPlot").innerHTML = `<div style="position:relative"><div id="laSvgBox"></div><button class="chip hide" id="laReset" style="position:absolute;top:6px;right:6px">Reset zoom</button></div>` +
     `<div class="hint" id="laTip" style="min-height:2.6em;margin-top:4px">Tap a dot to highlight it · pinch, scroll or double-tap to zoom · drag to move.</div>`;
-  render();
+  render(); drawLandQ();
   const xr = pts.map(p => p.x * mx[2]), yr = pts.map(p => p.y * my[2]);
   const clampZ = () => { const z = la.z; z.x = Math.max(0, Math.min(W - W / z.s, z.x)); z.y = Math.max(0, Math.min(H - H / z.s, z.y)); };
   // zoom around a point (svg units), keeping it fixed on screen

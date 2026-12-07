@@ -153,6 +153,41 @@ for season, S in pseason.items():
 json.dump({"cols": LCOLS, "seasons": sorted(pseason),
            "players": {pid: [c["n"], c["t"], c["g"], len(c["seasons"]), *c["tot"]] for pid, c in career.items() if c["g"]}},
           open(os.path.join(land, "career.json"), "w"), separators=(",", ":"))
+# ---------------------------------------------------------------- scoring by quarter (field-goal points; free throws are not in the play data)
+# data/land/quarters_<season>.json: {cols, players: {pid: [name, team, games, *per period]}}
+# per period (Q1 Q2 Q3 Q4 OT CLUTCH): points, attempts, makes. Clutch = last 5 min of Q4/OT with the score within 5.
+QP = ["q1", "q2", "q3", "q4", "ot", "clutch"]
+for season in sorted(os.listdir(os.path.join(here, "raw"))):
+    folder = os.path.join(here, "raw", season)
+    if not os.path.isdir(folder):
+        continue
+    Q = {}
+    for f in os.listdir(folder):
+        g = json.load(open(os.path.join(folder, f)))
+        side, sc = [g["away"], g["home"]], g.get("score") or [[0, 0, 0]]
+        played = {pid for pid, r in (g.get("box") or {}).get("rows", {}).items() if not r[2]}
+        for pid in played:
+            nm = g["names"].get(pid, ["?", "?"])
+            P = Q.setdefault(pid, {"n": nm[1], "t": side[g["box"]["rows"][pid][0]], "last": "", "g": 0, "v": [0] * 18})
+            P["g"] += 1
+            if g["date"] > P["last"]:
+                P["last"], P["t"], P["n"] = g["date"], side[g["box"]["rows"][pid][0]], nm[1]
+        j = 0
+        for row in sorted(g["shots"], key=lambda r: r[7]):
+            pid, ti, q, m, v, x, y, e = row[:8]
+            if pid not in Q:
+                continue
+            if v == 2 and ((x * x + y * y) ** .5 >= 240 or (abs(x) >= 220 and y <= 90)):
+                v = 3
+            while j + 1 < len(sc) and sc[j + 1][0] < e:
+                j += 1
+            end = 2880 if q <= 4 else 2880 + (q - 4) * 300
+            clutch = q >= 4 and end - e <= 300 and abs(sc[j][1] - sc[j][2]) <= 5
+            for k in ([min(q, 5) - 1] + ([5] if clutch else [])):
+                Q[pid]["v"][k * 3] += v * m; Q[pid]["v"][k * 3 + 1] += 1; Q[pid]["v"][k * 3 + 2] += m
+    json.dump({"cols": [f"{p}_{c}" for p in QP for c in ("pts", "fga", "fgm")],
+               "players": {pid: [P["n"], P["t"], P["g"], *P["v"]] for pid, P in Q.items() if P["g"] and P["v"][1] + P["v"][4] + P["v"][7] + P["v"][10]}},
+              open(os.path.join(land, f"quarters_{season}.json"), "w"), separators=(",", ":"))
 print(f"landscape: {len(team_rows)} team-games, {sum(len(S['rows']) for S in pseason.values())} player-games")
 
 size = sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(out) for f in fs)
