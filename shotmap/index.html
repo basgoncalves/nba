@@ -460,11 +460,11 @@ async function init() {
   chips("scopes", [["game","Per game"],["season","Season"],["career","Career"]], cs, "scope", () => { syncScope(); drawCmp(); });
   chips("cQuarters", [["all","All"],["1","Q1"],["2","Q2"],["3","Q3"],["4","Q4"],["ot","OT"]], cs, "q", drawCmp);
   // Colour by drives the view: anything but shot frequency needs the heat map; dots are made/missed
-  const viewChips = (S, mid, cid, cols, draw) => {
-    const redo = () => { chips(mid, MODES, S, "mode", () => { if (S.mode === "dots") S.color = "freq"; redo(); draw(); });
+  const viewChips = (S, mid, cid, cols, draw, modes = MODES) => {
+    const redo = () => { chips(mid, modes, S, "mode", () => { if (S.mode === "dots" || S.mode === "every") S.color = "freq"; redo(); draw(); });
       chips(cid, cols, S, "color", () => { if (S.color !== "freq") S.mode = "heat"; redo(); draw(); }); };
     redo(); };
-  viewChips(cs, "cMode", "cColor", PCOLORS, drawCmp);
+  viewChips(cs, "cMode", "cColor", PCOLORS, drawCmp, [...MODES, ["every", "Every shot 3D"]]);
   chips("tQuarters", [["all","All"],["1","Q1"],["2","Q2"],["3","Q3"],["4","Q4"],["ot","OT"]], ts, "q", drawTeams);
   viewChips(ts, "tMode", "tColor", COLORS, drawTeams);
   try { ts.index = await getJSON("data/teams.json"); } catch { ts.index = []; }
@@ -952,8 +952,82 @@ function drawCmp() {
     return { k, title: p.n, tag: p.t, short: p.n.split(" ").slice(-1)[0], list, stat,
              sub: cs.scope !== "game" ? new Set(list.map(s => s.g)).size + " games" : "" };
   });
+  everyStop();
+  if (cs.mode === "every") { $("zones").innerHTML = ""; drawEvery(sides); return; }
   drawPair("cCourts", "zones", sides, cs.mode, cs.color);
   if (cs.color === "passes" && cs.mode !== "dots" && cs.mode !== "hex") $("zones").innerHTML = "";
+}
+
+// ---------- "every shot" 3D: each shot as a glowing arc to the rim, added one by one in date order ----------
+const EV = { live: [] };
+function everyStop() { EV.live.forEach(o => { cancelAnimationFrame(o.raf); o.renderer.dispose(); }); EV.live = []; }
+async function drawEvery(sides) {
+  const box = $("cCourts");
+  box.innerHTML = sides.map(sd => sd.list ? `<div class="panel ev" style="background:#05070b;padding:10px 12px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+        <div><div style="font-size:24px;font-weight:800;letter-spacing:.5px;text-transform:uppercase">${esc(sd.title || "")}</div>
+        <div class="hint" style="letter-spacing:1.5px;font-size:11px">EVERY SHOT · ${esc(sd.sub || "")}</div></div>
+        <button class="chip" data-replay="${sd.k}">↻ Replay</button></div>
+      <div style="display:flex;gap:22px;margin:8px 0 4px">
+        <div><div id="evM${sd.k}" style="font-size:28px;font-weight:800;color:#3ddc84">0</div><div class="hint" style="font-size:11px">MADE</div></div>
+        <div><div id="evX${sd.k}" style="font-size:28px;font-weight:800;color:#ff4b6e">0</div><div class="hint" style="font-size:11px">MISSED</div></div>
+        <div><div id="evP${sd.k}" style="font-size:28px;font-weight:800;color:#f5c542">–</div><div class="hint" style="font-size:11px">FG%</div></div></div>
+      <div id="ev${sd.k}" style="height:min(78vw,480px);border-radius:10px;overflow:hidden"></div></div>`
+    : `<div class="panel"><div class="hint">${sd.empty || ""}</div></div>`).join("");
+  if (!(await ensure3d())) return;
+  sides.forEach(sd => { if (sd.title && sd.list.length) everyScene(sd); });
+  box.onclick = e => { const k = e.target.dataset?.replay; if (!k) return; const o = EV.live.find(o => o.k === k); if (o) o.t0 = performance.now(); };
+}
+function everyScene(sd) {
+  const el = $("ev" + sd.k), W = el.clientWidth, H = el.clientHeight;
+  const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(W, H);
+  el.appendChild(renderer.domElement);
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x05070b);
+  const cam = new THREE.PerspectiveCamera(42, W / H, 0.5, 500);
+  cam.position.set(0, 42, 74); const ctl = new THREE.OrbitControls(cam, renderer.domElement); ctl.target.set(0, 3, 15); ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI / 2.05;
+  // floor: half court, basket at the origin, the shooter side toward the camera (ft; z = distance from the basket)
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(50, 47), new THREE.MeshBasicMaterial({ color: 0x3a2412 }));
+  floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0, 47 / 2 - 5.25); scene.add(floor);
+  const lineMat = new THREE.LineBasicMaterial({ color: 0xc9a25a, transparent: true, opacity: .55 });
+  const L = pts => scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts.map(([x, z]) => new THREE.Vector3(x, 0.03, z))), lineMat));
+  const arc = (r, a0, a1, cz = 0, n = 48) => Array.from({ length: n + 1 }, (_, i) => { const a = a0 + (a1 - a0) * i / n; return [r * Math.cos(a), cz + r * Math.sin(a)]; });
+  L([[-25, -5.25], [25, -5.25], [25, 41.75], [-25, 41.75], [-25, -5.25]]);
+  L([[-8, -5.25], [-8, 13.75], [8, 13.75], [8, -5.25]]); L(arc(6, 0, Math.PI, 13.75));
+  const a3 = Math.asin(8.95 / 23.75); L([[-22, -5.25], [-22, 8.95]].concat(arc(23.75, Math.PI - a3, a3).map(([x, z]) => [x, z])).concat([[22, 8.95], [22, -5.25]]));
+  L(arc(6, Math.PI, 2 * Math.PI, 41.75));
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.75, 0.06, 6, 24), new THREE.MeshBasicMaterial({ color: 0xff7a1a })); rim.rotation.x = Math.PI / 2; rim.position.set(0, 10, 0); scene.add(rim);
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(6, 3.5), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .25, side: THREE.DoubleSide })); board.position.set(0, 11.5, -1.25); scene.add(board);
+  // arcs: one line strip per shot as line segments, all in one geometry; misses end a little off the rim
+  const list = sd.list.filter(s => Math.abs(s.x) <= 250 && s.y <= 420), N = list.length, SEG = 14;
+  const pos = new Float32Array(N * SEG * 6), col = new Float32Array(N * SEG * 6), dot = new Float32Array(N * 3), dcol = new Float32Array(N * 3);
+  const G = [0.24, 0.86, 0.52], R = [1, 0.29, 0.43];
+  let rnd = 7; const rand = () => (rnd = (rnd * 16807) % 2147483647) / 2147483647 - 0.5;
+  list.forEach((s, i) => {
+    const x0 = s.x / 10, z0 = s.y / 10, d = Math.hypot(x0, z0), y0 = 7.5;
+    const x1 = s.m ? 0 : rand() * 3, z1 = s.m ? 0 : rand() * 3, y1 = s.m ? 10 : 10 + rand() * 1.5;
+    const top = 12 + Math.min(14, d * 0.32), c = s.m ? G : R, b = 0.55 + 0.45 * Math.random();
+    const P = t => { const u = 1 - t; return [u * x0 + t * x1, u * u * y0 + 2 * u * t * top + t * t * y1, u * z0 + t * z1]; };
+    for (let k = 0; k < SEG; k++) { const p0 = P(k / SEG), p1 = P((k + 1) / SEG), o = (i * SEG + k) * 6;
+      pos.set(p0, o); pos.set(p1, o + 3); for (let j = 0; j < 2; j++) col.set(c.map(v => v * b), o + j * 3); }
+    dot.set([x0, 0.05, z0], i * 3); dcol.set(c, i * 3);
+  });
+  const geo = new THREE.BufferGeometry(); geo.setAttribute("position", new THREE.BufferAttribute(pos, 3)); geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  const lines = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: Math.max(.08, Math.min(.35, 6 / Math.sqrt(N + 1))), blending: THREE.AdditiveBlending, depthWrite: false }));
+  scene.add(lines);
+  const dg = new THREE.BufferGeometry(); dg.setAttribute("position", new THREE.BufferAttribute(dot, 3)); dg.setAttribute("color", new THREE.BufferAttribute(dcol, 3));
+  const dots = new THREE.Points(dg, new THREE.PointsMaterial({ size: 0.35, vertexColors: true, transparent: true, opacity: .9 })); scene.add(dots);
+  // made / missed running totals, so the counters can follow the animation
+  const cumM = new Int32Array(N + 1); list.forEach((s, i) => cumM[i + 1] = cumM[i] + (s.m ? 1 : 0));
+  const o = { k: sd.k, renderer, t0: performance.now(), raf: 0 }, dur = Math.min(12000, 3000 + N * 4);
+  const loop = () => {
+    o.raf = requestAnimationFrame(loop);
+    const n = Math.min(N, Math.round(N * Math.min(1, (performance.now() - o.t0) / dur)));
+    geo.setDrawRange(0, n * SEG * 2); dg.setDrawRange(0, n);
+    const m = cumM[n]; $("evM" + sd.k).textContent = m.toLocaleString(); $("evX" + sd.k).textContent = (n - m).toLocaleString();
+    $("evP" + sd.k).textContent = n ? (100 * m / n).toFixed(1) + "%" : "–";
+    ctl.update(); renderer.render(scene, cam);
+  };
+  EV.live.push(o); loop();
 }
 
 // ---------- team view ----------
