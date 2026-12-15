@@ -962,8 +962,12 @@ function drawCmp() {
 const EV = { live: [] };
 function everyStop() { EV.live.forEach(o => { cancelAnimationFrame(o.raf); o.renderer.dispose(); }); EV.live = []; }
 async function drawEvery(sides) {
-  const box = $("cCourts");
-  box.innerHTML = sides.map(sd => sd.list ? `<div class="panel ev" style="background:#05070b;padding:10px 12px">
+  const box = $("cCourts"), minFt = EV.min || 0;
+  // only shots at least this far from the rim
+  sides = sides.map(sd => sd.list ? { ...sd, list: sd.list.filter(s => Math.hypot(s.x, s.y) >= minFt * 10) } : sd);
+  box.innerHTML = `<div class="panel" style="grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:8px 12px">
+      <span class="lbl" style="white-space:nowrap">Min distance</span><input type="range" id="evMin" min="0" max="40" step="1" value="${minFt}" style="flex:1">
+      <b id="evMinL" style="min-width:3.5em;text-align:right">${minFt} ft</b></div>` + sides.map(sd => sd.list ? `<div class="panel ev" style="background:#05070b;padding:10px 12px">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
         <div><div style="font-size:24px;font-weight:800;letter-spacing:.5px;text-transform:uppercase">${esc(sd.title || "")}</div>
         <div class="hint" style="letter-spacing:1.5px;font-size:11px">EVERY SHOT · ${esc(sd.sub || "")}</div></div>
@@ -974,6 +978,8 @@ async function drawEvery(sides) {
         <div><div id="evP${sd.k}" style="font-size:28px;font-weight:800;color:#f5c542">–</div><div class="hint" style="font-size:11px">FG%</div></div></div>
       <div id="ev${sd.k}" style="height:min(78vw,480px);border-radius:10px;overflow:hidden"></div></div>`
     : `<div class="panel"><div class="hint">${sd.empty || ""}</div></div>`).join("");
+  $("evMin").oninput = e => { $("evMinL").textContent = e.target.value + " ft"; };
+  $("evMin").onchange = e => { EV.min = +e.target.value; drawCmp(); };
   if (!(await ensure3d())) return;
   sides.forEach(sd => { if (sd.title && sd.list.length) everyScene(sd); });
   box.onclick = e => { const k = e.target.dataset?.replay; if (!k) return; const o = EV.live.find(o => o.k === k); if (o) o.t0 = performance.now(); };
