@@ -513,7 +513,8 @@ async function init() {
   $("cSeason").onchange = () => { syncScope(); drawCmp(); };
   for (const k of ["a", "b"]) {
     $("p" + k).onchange = () => { const p = findPlayer($("p" + k).value); if (p) setSide(k, p.id); };
-    $("g" + k).onchange = drawCmp;
+    $("g" + k).onchange = () => { const o = $("g" + (k === "a" ? "b" : "a")), v = $("g" + k).value;
+      if ([...o.options].some(x => x.value === v)) o.value = v; drawCmp(); };
   }
 
   const q = new URLSearchParams(location.search);
@@ -877,6 +878,15 @@ function syncScope() {
     sel.innerHTML = gids.map(g => `<option value="${g.id}">${gameLabel(g)}</option>`).join("");
     if (gids.some(g => g.id === prev)) sel.value = prev;
     else if (both) { const common = gids.find(g => (k === "a" ? new Set(cs.cache[cs.b].map(s => s.g)) : new Set(cs.cache[cs.a].map(s => s.g))).has(g.id)); if (common) sel.value = common.id; }
+  }
+  // per game with two players who met (or were team-mates): one game list, the same game for both
+  if (cs.scope === "game" && both) {
+    const shared = [...new Set(cs.cache[cs.b].map(s => s.g))].filter(id => both.has(id)).map(id => gameById[id]).filter(Boolean).sort((x, y) => y.date < x.date ? -1 : 1);
+    if (shared.length) {
+      const keep = shared.some(g => g.id === $("ga").value) ? $("ga").value : shared[0].id;
+      $("ga").innerHTML = shared.map(g => `<option value="${g.id}">${gameLabel(g)}</option>`).join("");
+      $("ga").value = keep; $("gb").value = keep; $("gb").classList.add("hide");
+    }
   }
 }
 async function openCompare(a, b, scope, gid) {
