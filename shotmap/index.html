@@ -154,7 +154,7 @@ addEventListener("DOMContentLoaded", () => {
 <header><h1 style="display:flex;align-items:center;justify-content:center;gap:10px">NBA Shot Maps <button id="installBtn" class="chip" style="font-size:13px">⬇ App</button></h1>
 <div class="infobox hide" id="installHelp" style="max-width:520px;margin:6px auto;text-align:left"></div><div class="sub" id="sub">Loading…</div></header>
 <div class="wrap">
-  <div class="tabs"><button id="tabGame" class="on">Game</button><button id="tabCmp">Compare players</button><button id="tabTeam">Compare teams</button><button id="tabLoad">Player load</button><button id="tabLand">Landscape</button><button id="tabBet">Betting</button></div>
+  <div class="tabs"><button id="tabGame" class="on">Game</button><button id="tabCmp">Compare players</button><button id="tabTeam">Compare teams</button><button id="tabLoad">Player load</button><button id="tabLand">Landscape</button><button id="tabBet">Prediction</button></div>
 
   <!-- ============ GAME VIEW ============ -->
   <section id="gameView">
@@ -261,14 +261,8 @@ addEventListener("DOMContentLoaded", () => {
     </div>
     <div class="panel"><div class="row" style="justify-content:space-between;flex-wrap:nowrap"><h4 style="margin:0" id="btTitle">Predicted score</h4></div>
       <div class="two" style="grid-template-columns:1fr 1fr;margin-top:6px"><div><span class="lbl">Away</span><select id="btAway"></select></div><div><span class="lbl">Home</span><select id="btHome"></select></div></div>
-      <div class="warnbtn" style="margin:6px 0;font-size:12px">⚠️ A simple model to set things up. Not betting advice.</div>
+      <div class="warnbtn" style="margin:6px 0;font-size:12px">⚠️ A simple model to set things up.</div>
       <div id="btPred"></div></div>
-    <div class="panel"><h4 style="margin:0 0 6px">Bet</h4>
-      <div class="row"><div id="btType" class="row"></div></div>
-      <div class="row" style="margin-top:6px;gap:8px"><select id="btSide" style="width:auto"></select>
-        <span class="hint" id="btLineL">line</span><input id="btLine" type="number" step="0.5" value="0" style="width:6em">
-        <span class="hint">decimal odds</span><input id="btOdds" type="number" step="0.01" value="1.91" style="width:6em"></div>
-      <div id="btOut" style="margin-top:8px"></div></div>
     <div class="panel"><h4 style="margin:0 0 6px">Players available</h4>
       <div class="hint" style="font-size:12px">Untick injured or resting players: a quarter of their points per game is taken off the team's prediction.</div>
       <div id="btSquads"></div></div>
@@ -1540,7 +1534,7 @@ function currentFiltered() {
   return shots.filter(s => s.e <= st.t && st.sel.has(s.pid) && qOk(s.q, st.q) && (st.r === "all" || (st.r === "made") === !!s.m));
 }
 
-// ---------- betting: an editable linear model of a team's points, fitted on past games ----------
+// ---------- prediction: an editable linear model of a team's points, fitted on past games ----------
 // Every feature is worked out from games BEFORE the one predicted (same season), for team A against opponent B.
 const BF = {
   one: ["Constant (1)", "1"],
@@ -1677,14 +1671,12 @@ async function initBet() {
     const teams = [...new Set(bt.G.filter(g => g.season === bt.season).flatMap(g => g.side.map(s => s.team)))].sort();
     ["btAway", "btHome"].forEach((id, i) => { $(id).innerHTML = teams.map(t => `<option>${t}</option>`).join(""); $(id).value = teams[i]; $(id).onchange = () => { bt.out = {}; bt.game = null; drawBet(); }; });
     try { bt.P = await laGet(`data/land/players_${bt.season}.json`); } catch (e) { bt.P = null; }
-    chips("btType", [["ml", "Winner"], ["spread", "Spread"], ["total", "Total points"]], bt, "type", drawBet);
     chips("btView", [["cal", "Calendar"], ["hist", "Historical prediction"]], bt, "view", drawBetAll);
-    ["btSide", "btLine", "btOdds"].forEach(id => $(id).oninput = drawBet);
     $("btSquads").onchange = e => { const id = e.target.dataset?.pid; if (!id) return; e.target.checked ? delete bt.out[id] : bt.out[id] = 1; drawBet(); };
     $("iBet").innerHTML = `Each term is a coefficient × a predictor (optionally × a second predictor, for an interaction). Predictors come only from games before the one predicted, in the same season; a team needs 5 games before its games are scored. ` +
       `"A" is the team whose points are predicted, "B" its opponent; avg = league average this season. ` +
       `<b>Optimise coefficients</b> finds the values that make the predictions closest (least squares) to the real points of past games in the chosen seasons, using the predictors you picked. ` +
-      `Win, spread and total probabilities use a normal spread around the predicted margin and total, as wide as the model's past misses. Your model is kept in this browser.`;
+      `Win probabilities use a normal spread around the predicted margin, as wide as the model's past misses. Your model is kept in this browser.`;
     const now = new Date(); bt.month = [now.getFullYear(), now.getMonth()];
     btEditorWire();
   }
@@ -1714,7 +1706,7 @@ function btSquad(team) {
 function drawBet() {
   if (!bt.G) return;
   const A = $("btAway").value, H = $("btHome").value, P = btPair();
-  if (!P || A === H) { $("btPred").innerHTML = '<div class="hint">Pick two different teams with games this season.</div>'; $("btOut").innerHTML = ""; $("btSquads").innerHTML = ""; return; }
+  if (!P || A === H) { $("btPred").innerHTML = '<div class="hint">Pick two different teams with games this season.</div>'; $("btSquads").innerHTML = ""; return; }
   const past = P.g && bt.game && bt.game.past;
   const sq = past ? {} : { [A]: btSquad(A), [H]: btSquad(H) };
   const miss = t => (sq[t] || []).filter(p => bt.out[p.id]).reduce((s, p) => s + bt.MISS * p.share, 0);
@@ -1728,19 +1720,6 @@ function drawBet() {
     <div class="hint" style="text-align:center">Total ${(pa + ph).toFixed(1)} · ${m >= 0 ? H : A} by ${Math.abs(m).toFixed(1)}${P.a.ok ? "" : " · ⚠️ fewer than 5 games for a team"}</div>
     <details style="margin-top:6px"><summary class="hint">How each score is built</summary><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
       <table style="font-size:12px;width:100%">${terms(P.a)}</table><table style="font-size:12px;width:100%">${terms(P.h)}</table></div></details>`;
-  const side = $("btSide"), opts = bt.type === "total" ? [["over", "Over"], ["under", "Under"]] : [[A, A], [H, H]];
-  const keep = side.value; side.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join(""); if (opts.some(o => o[0] === keep)) side.value = keep;
-  $("btLine").classList.toggle("hide", bt.type === "ml"); $("btLineL").classList.toggle("hide", bt.type === "ml");
-  $("btLineL").textContent = bt.type === "total" ? "total" : "handicap (e.g. -5.5)";
-  const L = +$("btLine").value || 0, odds = +$("btOdds").value || 0;
-  let p, what;
-  if (bt.type === "ml") { p = side.value === H ? pH : 1 - pH; what = `${side.value} to win`; }
-  else if (bt.type === "spread") { const mm = side.value === H ? m : -m; p = PHI((mm + L) / bt.sdM); what = `${side.value} ${L > 0 ? "+" : ""}${L}`; }
-  else { const t = pa + ph; p = side.value === "over" ? 1 - PHI((L - t) / bt.sdT) : PHI((L - t) / bt.sdT); what = `${side.value} ${L}`; }
-  const imp = odds > 1 ? 1 / odds : null, ev = odds > 1 ? p * odds - 1 : null;
-  $("btOut").innerHTML = `<div style="font-size:15px"><b>${what}</b>: model <b>${(100 * p).toFixed(1)}%</b>` +
-    (imp ? ` · bookmaker ${(100 * imp).toFixed(1)}% · fair odds ${(1 / p).toFixed(2)} · expected return <b style="color:${ev > 0 ? "var(--made)" : "var(--miss)"}">${ev >= 0 ? "+" : ""}${(100 * ev).toFixed(1)}%</b> per bet` : "") + `</div>
-    <div class="hint" style="font-size:12px;margin-top:4px">A positive expected return only means the model disagrees with the bookmaker; with a model this simple, the bookmaker is usually right.</div>`;
   $("btSquads").innerHTML = past ? '<div class="hint">Past game: the box score already reflects who played.</div>' : [A, H].map(t => `<h4 style="margin:8px 0 2px">${t}</h4><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:2px 10px">` + (sq[t] || []).filter(p => p.g >= 2).slice(0, 12).map(p =>
     `<label style="display:block;font-size:13px"><input type="checkbox" data-pid="${p.id}" ${bt.out[p.id] ? "" : "checked"}> ${esc(p.n)} <span class="hint">${p.ppg.toFixed(1)}</span></label>`).join("") + `</div>`).join("");
 }
