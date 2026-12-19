@@ -154,7 +154,7 @@ addEventListener("DOMContentLoaded", () => {
 <header><h1 style="display:flex;align-items:center;justify-content:center;gap:10px">NBA Shot Maps <button id="installBtn" class="chip" style="font-size:13px">⬇ App</button></h1>
 <div class="infobox hide" id="installHelp" style="max-width:520px;margin:6px auto;text-align:left"></div><div class="sub" id="sub">Loading…</div></header>
 <div class="wrap">
-  <div class="tabs"><button id="tabGame" class="on">Game</button><button id="tabCmp">Compare players</button><button id="tabTeam">Compare teams</button><button id="tabLoad">Player load</button><button id="tabLand">Landscape</button></div>
+  <div class="tabs"><button id="tabGame" class="on">Game</button><button id="tabCmp">Compare players</button><button id="tabTeam">Compare teams</button><button id="tabLoad">Player load</button><button id="tabLand">Landscape</button><button id="tabBet">Betting</button></div>
 
   <!-- ============ GAME VIEW ============ -->
   <section id="gameView">
@@ -239,6 +239,29 @@ addEventListener("DOMContentLoaded", () => {
     </div>
     <div class="courts" id="tCourts"></div>
     <table class="zones" id="tZones"></table>
+  </section>
+
+  <!-- ============ BETTING VIEW ============ -->
+  <section id="betView" class="hide">
+    <div class="controls">
+      <div class="row" id="btUpcoming"></div>
+      <div class="two" style="grid-template-columns:1fr 1fr"><div><span class="lbl">Away</span><select id="btAway"></select></div><div><span class="lbl">Home</span><select id="btHome"></select></div></div>
+    </div>
+    <div class="panel"><div class="row" style="justify-content:space-between;flex-wrap:nowrap"><h4 style="margin:0">Predicted score</h4>
+      <button class="info" data-for="iBet" aria-label="How the prediction works">i</button>
+      </div><div class="infobox hide" id="iBet"></div>
+      <div class="warnbtn" style="margin:6px 0;font-size:12px">⚠️ A first, very simple model to set things up. Not betting advice.</div>
+      <div id="btPred"></div></div>
+    <div class="panel"><h4 style="margin:0 0 6px">Bet</h4>
+      <div class="row"><div id="btType" class="row"></div></div>
+      <div class="row" style="margin-top:6px;gap:8px"><select id="btSide" style="width:auto"></select>
+        <span class="hint" id="btLineL">line</span><input id="btLine" type="number" step="0.5" value="0" style="width:6em">
+        <span class="hint">decimal odds</span><input id="btOdds" type="number" step="0.01" value="1.91" style="width:6em"></div>
+      <div id="btOut" style="margin-top:8px"></div></div>
+    <div class="panel"><h4 style="margin:0 0 6px">Players available</h4>
+      <div class="hint" style="font-size:12px">Untick injured or resting players: their points are taken off the team's average.</div>
+      <div id="btSquads"></div></div>
+    <div class="panel"><h4 style="margin:0 0 6px">How good is the model? (this season, games it had not seen)</h4><div id="btBack" class="hint">…</div></div>
   </section>
 
   <!-- ============ LANDSCAPE VIEW ============ -->
@@ -459,6 +482,7 @@ async function init() {
   try { players = await getJSON("data/players.json"); } catch { players = []; }
   await initLoad();
   $("tabLand").onclick = () => { show("land"); drawLand(); };
+  $("tabBet").onclick = () => { show("bet"); initBet(); };
   initLand();
   $("tabLoad").onclick = async () => { show("load"); if (!ls.data) await loadLoadGame(); };
   $("tabGame").onclick = () => { v3Home(); show("game"); drawGame(); };
@@ -563,14 +587,16 @@ function show(v, silent) {
   $("teamView").classList.toggle("hide", v !== "team");
   $("loadView").classList.toggle("hide", v !== "load");
   $("landView").classList.toggle("hide", v !== "land");
+  $("betView").classList.toggle("hide", v !== "bet");
+  $("tabBet").classList.toggle("on", v === "bet");
   $("tabLand").classList.toggle("on", v === "land");
   $("tabLoad").classList.toggle("on", v === "load");
   document.querySelectorAll(".legend").forEach(el => el.style.display = v === "load" ? "none" : "");
   $("tabGame").classList.toggle("on", v === "game");
   $("tabCmp").classList.toggle("on", v === "cmp");
   $("tabTeam").classList.toggle("on", v === "team");
-  if (v === "land") document.querySelectorAll(".legend").forEach(el => el.style.display = "none");
-  if (!silent && v !== "team" && v !== "load" && v !== "land") v === "game" ? updateUrlGame() : updateUrlCmp();
+  if (v === "land" || v === "bet") document.querySelectorAll(".legend").forEach(el => el.style.display = "none");
+  if (!silent && v !== "team" && v !== "load" && v !== "land" && v !== "bet") v === "game" ? updateUrlGame() : updateUrlCmp();
   legend();
 }
 
@@ -1502,6 +1528,120 @@ async function draw3d(f) {
 }
 function currentFiltered() {
   return shots.filter(s => s.e <= st.t && st.sel.has(s.pid) && qOk(s.q, st.q) && (st.r === "all" || (st.r === "made") === !!s.m));
+}
+
+// ---------- betting: predicted points from season averages, win / spread / total probabilities ----------
+// pts(A vs B) = league avg + (A scored - league) + (B allowed - league) + home/away + shrunk head-to-head - missing players.
+// Margin ~ Normal(sd 12), total ~ Normal(sd 18): rough NBA spreads around a point prediction.
+const bt = { type: "ml", out: {}, init: false, SDM: 12, SDT: 18, HOME: 1.5, H2H_K: 8, MISS: 0.25 };
+const PHI = z => 0.5 * (1 + Math.tanh(0.7978845608 * (z + 0.044715 * z * z * z)));   // normal CDF, close enough
+async function initBet() {
+  if (!bt.init) {
+    bt.init = true;
+    const season = [...new Set(games.map(g => g.season))].sort().pop();
+    bt.season = season;
+    const T = await laGet("data/land/teams.json"), ci = c => T.cols.indexOf(c);
+    bt.rows = T.rows.filter(r => r[ci("season")] === season).map(r => ({ g: r[ci("g")], date: r[ci("date")], team: r[ci("team")], opp: r[ci("opp")], pts: r[ci("pts")], opts: r[ci("o_pts")] }))
+      .filter(r => r.pts > 40 && r.opts > 40).sort((a, b) => a.date < b.date ? -1 : 1);
+    bt.homeOf = g => (gameById[g] || {}).home;
+    const teams = [...new Set(bt.rows.map(r => r.team))].sort();
+    ["btAway", "btHome"].forEach((id, i) => { $(id).innerHTML = teams.map(t => `<option>${t}</option>`).join(""); $(id).value = teams[i]; $(id).onchange = () => { bt.out = {}; drawBet(); }; });
+    try { const P = await laGet(`data/land/players_${season}.json`); bt.P = P; } catch (e) { bt.P = null; }
+    chips("btType", [["ml", "Winner"], ["spread", "Spread"], ["total", "Total points"]], bt, "type", drawBet);
+    ["btSide", "btLine", "btOdds"].forEach(id => $(id).oninput = drawBet);
+    $("btSquads").onchange = e => { const id = e.target.dataset?.pid; if (!id) return; e.target.checked ? delete bt.out[id] : bt.out[id] = 1; drawBet(); };
+    $("iBet").innerHTML = `Points for a team = league average this season + how many more (or fewer) it scores than average + how many more the opponent allows than average ` +
+      `+ ${bt.HOME} for the home team (− for the away team) + a head-to-head term from this season's meetings, shrunk towards 0 (weight n/(n+${bt.H2H_K}), so 1–3 meetings barely count) ` +
+      `− ${Math.round(bt.MISS * 100)}% of the points per game of each unticked player (team-mates make up the rest). ` +
+      `Win, spread and total probabilities assume the real margin is spread around the predicted one with a standard deviation of ${bt.SDM} points (${bt.SDT} for the total). ` +
+      `Your formula's a and b weights are 1 here; once enough games are in, they can be fitted to past games.`;
+    upcomingBet(); backtestBet();
+  }
+  drawBet();
+}
+// team ratings from a set of rows (only games before a date, for the back-test)
+function btRatings(rows) {
+  const R = {}, L = { pts: 0, n: 0 };
+  rows.forEach(r => { const t = R[r.team] = R[r.team] || { pts: 0, opts: 0, n: 0 }; t.pts += r.pts; t.opts += r.opts; t.n++; L.pts += r.pts; L.n++; });
+  return { R, lg: L.n ? L.pts / L.n : 112 };
+}
+function btPredict(rows, A, B, homeA, missA = 0, missB = 0) {
+  const { R, lg } = btRatings(rows), a = R[A], b = R[B]; if (!a || !b) return null;
+  const off = t => t.pts / t.n - lg, def = t => t.opts / t.n - lg;
+  const h2h = (X, Y) => { const m = rows.filter(r => r.team === X && r.opp === Y); if (!m.length) return 0;
+    const d = m.reduce((s, r) => s + (r.pts - r.opts), 0) / m.length; return d / 2 * m.length / (m.length + bt.H2H_K); };
+  const h = homeA ? bt.HOME : -bt.HOME;
+  const pa = lg + off(a) + def(b) + h + h2h(A, B) - missA, pb = lg + off(b) + def(a) - h + h2h(B, A) - missB;
+  return { pa, pb, lg, parts: { A: [lg, off(a), def(b), h, h2h(A, B), -missA], B: [lg, off(b), def(a), -h, h2h(B, A), -missB] }, na: a.n, nb: b.n };
+}
+function btSquad(team) {
+  if (!bt.P) return [];
+  const ci = c => bt.P.cols.indexOf(c), by = {};
+  bt.P.rows.forEach(r => { if (r[ci("team")] !== team) return; const o = by[r[ci("pid")]] = by[r[ci("pid")]] || { id: r[ci("pid")], g: 0, pts: 0, min: 0, last: "" };
+    o.g++; o.pts += r[ci("pts")]; o.min += r[ci("min")]; o.last = r[ci("date")] > o.last ? r[ci("date")] : o.last; });
+  const nTeam = bt.rows.filter(r => r.team === team).length || 1;
+  // contribution to the team's average = points per game x share of the team's games played
+  return Object.values(by).map(o => ({ ...o, n: (bt.P.names[o.id] || ["?"])[0], ppg: o.pts / o.g, share: o.pts / nTeam })).sort((a, b) => b.share - a.share);
+}
+function drawBet() {
+  if (!bt.rows) return;
+  const A = $("btAway").value, H = $("btHome").value;
+  const sq = { [A]: btSquad(A), [H]: btSquad(H) };
+  const miss = t => sq[t].filter(p => bt.out[p.id]).reduce((s, p) => s + bt.MISS * p.share, 0);
+  const P = btPredict(bt.rows, A, H, false, miss(A), miss(H));
+  if (!P || A === H) { $("btPred").innerHTML = '<div class="hint">Pick two different teams with games this season.</div>'; $("btOut").innerHTML = ""; return; }
+  const m = P.pb - P.pa, pH = PHI(m / bt.SDM);
+  const part = (lab, v) => `<tr><td class="hint">${lab}</td><td style="text-align:right">${v >= 0 ? "+" : ""}${v.toFixed(1)}</td></tr>`;
+  const tbl = (t, k, o) => `<table style="font-size:12px;width:100%">${part("league average", P.parts[k][0]).replace("+", "")}${part(`${t} scoring vs avg`, P.parts[k][1])}${part(`${o} defence vs avg`, P.parts[k][2])}${part(k === "A" ? "away" : "home", P.parts[k][3])}${part("head-to-head", P.parts[k][4])}${part("missing players", P.parts[k][5])}</table>`;
+  $("btPred").innerHTML = `<div style="display:flex;justify-content:space-around;text-align:center;margin:6px 0">
+      <div><div class="hint">${A} (away)</div><div style="font-size:34px;font-weight:800;color:var(--a)">${P.pa.toFixed(1)}</div><div class="hint">${(100 * (1 - pH)).toFixed(0)}% to win</div></div>
+      <div><div class="hint">${H} (home)</div><div style="font-size:34px;font-weight:800;color:var(--b)">${P.pb.toFixed(1)}</div><div class="hint">${(100 * pH).toFixed(0)}% to win</div></div></div>
+    <div class="hint" style="text-align:center">Total ${(P.pa + P.pb).toFixed(1)} · ${H} by ${m.toFixed(1)} · from ${P.na} and ${P.nb} games of ${bt.season}</div>
+    <details style="margin-top:6px"><summary class="hint">How each score is built</summary><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">${tbl(A, "A", H)}${tbl(H, "B", A)}</div></details>`;
+  // the bet
+  const side = $("btSide"), opts = bt.type === "total" ? [["over", "Over"], ["under", "Under"]] : [[A, A], [H, H]];
+  const keep = side.value; side.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join(""); if (opts.some(o => o[0] === keep)) side.value = keep;
+  $("btLine").classList.toggle("hide", bt.type === "ml"); $("btLineL").classList.toggle("hide", bt.type === "ml");
+  $("btLineL").textContent = bt.type === "total" ? "total" : "handicap (e.g. -5.5)";
+  const L = +$("btLine").value || 0, odds = +$("btOdds").value || 0;
+  let p, what;
+  if (bt.type === "ml") { p = side.value === H ? pH : 1 - pH; what = `${side.value} to win`; }
+  else if (bt.type === "spread") { const mm = side.value === H ? m : -m; p = PHI((mm + L) / bt.SDM); what = `${side.value} ${L > 0 ? "+" : ""}${L}`; }
+  else { const t = P.pa + P.pb; p = side.value === "over" ? 1 - PHI((L - t) / bt.SDT) : PHI((L - t) / bt.SDT); what = `${side.value} ${L}`; }
+  const imp = odds > 1 ? 1 / odds : null, ev = odds > 1 ? p * odds - 1 : null;
+  $("btOut").innerHTML = `<div style="font-size:15px"><b>${what}</b>: model <b>${(100 * p).toFixed(1)}%</b>` +
+    (imp ? ` · bookmaker ${(100 * imp).toFixed(1)}% · fair odds ${(1 / p).toFixed(2)} · expected return <b style="color:${ev > 0 ? "var(--made)" : "var(--miss)"}">${ev >= 0 ? "+" : ""}${(100 * ev).toFixed(1)}%</b> per bet` : "") + `</div>
+    <div class="hint" style="font-size:12px;margin-top:4px">A positive expected return only means the model disagrees with the bookmaker; with a model this simple, the bookmaker is usually right.</div>`;
+  // squads
+  $("btSquads").innerHTML = [A, H].map(t => `<h4 style="margin:8px 0 2px">${t}</h4><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:2px 10px">` + sq[t].filter(p => p.g >= 2).slice(0, 12).map(p =>
+    `<label style="display:block;font-size:13px"><input type="checkbox" data-pid="${p.id}" ${bt.out[p.id] ? "" : "checked"}> ${esc(p.n)} <span class="hint">${p.ppg.toFixed(1)}</span></label>`).join("") + `</div>`).join("");
+}
+// games today and tomorrow from ESPN's scoreboard (the browser asks ESPN directly)
+async function upcomingBet() {
+  const day = d => d.toISOString().slice(0, 10).replace(/-/g, ""), now = new Date(), list = [];
+  for (const d of [now, new Date(+now + 864e5)]) {
+    try { const sb = await (await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${day(d)}`)).json();
+      (sb.events || []).forEach(e => { const c = {}; e.competitions[0].competitors.forEach(t => c[t.homeAway] = t.team.abbreviation);
+        if (!e.status.type.completed) list.push({ a: c.away, h: c.home, t: new Date(e.date) }); }); } catch (e) {}
+  }
+  $("btUpcoming").innerHTML = list.length ? `<span class="lbl">Next games</span>` + list.slice(0, 12).map((g, i) =>
+    `<button class="chip" data-up="${i}">${g.a} @ ${g.h} <span class="hint">${g.t.toLocaleDateString("en-GB", { weekday: "short" })} ${g.t.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}</span></button>`).join("") : "";
+  $("btUpcoming").onclick = e => { const b = e.target.closest("[data-up]"); if (!b) return; const g = list[+b.dataset.up];
+    if ([...$("btAway").options].some(o => o.value === g.a)) $("btAway").value = g.a; if ([...$("btHome").options].some(o => o.value === g.h)) $("btHome").value = g.h; bt.out = {}; drawBet(); };
+}
+// walk-forward test: each game predicted only from earlier games (after each team has 5)
+function backtestBet() {
+  const R = bt.rows, seen = new Set(); let n = 0, err = 0, right = 0, tErr = 0;
+  const homeRows = R.filter(r => bt.homeOf(r.g) === r.team);
+  homeRows.forEach(r => {
+    const prior = R.filter(x => x.date < r.date);
+    if (prior.filter(x => x.team === r.team).length < 5 || prior.filter(x => x.team === r.opp).length < 5) return;
+    const P = btPredict(prior, r.opp, r.team, false); if (!P) return;
+    n++; err += (Math.abs(P.pb - r.pts) + Math.abs(P.pa - r.opts)) / 2; tErr += Math.abs(P.pa + P.pb - r.pts - r.opts);
+    if ((P.pb > P.pa) === (r.pts > r.opts)) right++;
+  });
+  $("btBack").innerHTML = n ? `${n} games: points off by <b>${(err / n).toFixed(1)}</b> per team on average, total off by <b>${(tErr / n).toFixed(1)}</b>, winner right in <b>${(100 * right / n).toFixed(0)}%</b>. ` +
+    `For comparison, always picking the home team is right in about 55–58% of NBA games, and bookmakers' favourites in about 67%.` : "Not enough games yet this season.";
 }
 
 // ---------- landscape: any two box-score metrics, teams or players ----------
