@@ -936,15 +936,19 @@ function drawPair(courtsId, zonesId, sides, mode, colorBy) {
   const big = Math.max(0, ...sides.map(s => s.list.length));
   const kind = mode === "auto" ? (big > 150 ? "heat" : "dots") : mode;
   heatMarks.maxes = [];
-  $(courtsId).innerHTML = sides.map(({ k, title, tag, sub, list, empty, stat }) => {
+  $(courtsId).innerHTML = sides.map(({ k, title, tag, sub, list, empty, stat, stat2 }) => {
     if (empty) return `<div class="court ${k}"><h3 class="hint">${empty}</h3><svg viewBox="${VB}">${courtLines()}</svg></div>`;
-    const S = summary(list); window._g[courtsId + k] = list.filter(inCourt);
+    // beyond half court: full court; between 33 ft and half court: the half up to the half-court line
+    const far = Math.max(0, ...list.filter(s => Math.abs(s.x) <= 250).map(s => s.y)), full = far > 422 ? true : far > 332 ? "ext" : false;
+    const S = summary(list); window._g[courtsId + k] = list.filter(full === true ? inFull : full ? inHalf : inCourt);
+    // heat maps and hexagons cover the near half; shots beyond it are added as dots
+    const beyond = full && kind !== "dots" ? dotMarks(list.filter(s => !inCourt(s)), courtsId + k + "x", true) : "";
     const marks = !list.length ? `<text x="0" y="300" text-anchor="middle" fill="var(--dim)" font-size="22">No shots</text>`
-      : kind === "heat" ? heatMarks(list, colorBy) : kind === "hex" ? hexMarks(list, courtsId + k) : dotMarks(list, courtsId + k);
-    const lines = kind === "heat" ? courtLines().replaceAll('stroke="var(--line)"', 'stroke="#ffffff66"') : courtLines();
-    return `<div class="court ${k}"><h3>${esc(title)} <span class="hint">${tag || ""}</span></h3>
-      <div class="stat">${stat || `FG ${S.fgm}/${S.fga} (${pct(S.fgm, S.fga)}) · 3PT ${S.m3}/${S.a3} (${pct(S.m3, S.a3)}) · eFG ${(100 * S.efg).toFixed(1)}%`}${sub ? " · " + sub : ""}</div>
-      <svg viewBox="${VB}">${kind === "heat" ? marks + lines : lines + marks}</svg></div>`;
+      : kind === "heat" ? heatMarks(list, colorBy) + beyond : kind === "hex" ? hexMarks(list, courtsId + k) + beyond : dotMarks(list, courtsId + k, full);
+    const lines = kind === "heat" ? courtLines(full).replaceAll('stroke="var(--line)"', 'stroke="#ffffff66"') : courtLines(full);
+    return `<div class="court ${k}${full === true ? " full" : ""}"><h3>${esc(title)} <span class="hint">${tag || ""}</span></h3>
+      <div class="stat">${stat || `FG ${S.fgm}/${S.fga} (${pct(S.fgm, S.fga)}) · 3PT ${S.m3}/${S.a3} (${pct(S.m3, S.a3)}) · eFG ${(100 * S.efg).toFixed(1)}%`}${sub ? " · " + sub : ""}${stat2 ? `<br>${stat2}` : ""}</div>
+      <svg viewBox="${full === true ? VB_FULL : full ? VB_EXT : VB}">${kind === "heat" ? marks + lines : lines + marks}</svg></div>`;
   }).join("");
   $("legDots").classList.toggle("hide", kind !== "dots"); $("legHex").classList.toggle("hide", kind !== "hex");
   $("legHeat").classList.add("hide");   // heat maps carry their own numeric legend under the courts
@@ -968,6 +972,34 @@ function drawPair(courtsId, zonesId, sides, mode, colorBy) {
   $(zonesId).innerHTML = h;
   if (kind === "heat") $(courtsId).insertAdjacentHTML("beforeend", heatLegend(sides, colorBy));
 }
+// per-game assists, rebounds, blocks (and points) for the compare header, from the box-score files
+const BOXC = {};
+function boxFile(path) {
+  if (BOXC[path] === undefined) { BOXC[path] = null; getJSON(path).then(d => { BOXC[path] = d; drawCmp(); }).catch(() => { BOXC[path] = false; }); }
+  return BOXC[path];
+}
+function boxLine(k) {
+  const id = cs[k]; if (!id) return "";
+  let rows = [];
+  if (cs.scope === "career") {
+    const d = boxFile("data/land/career.json"); if (!d) return "";
+    const r = d.players[id]; if (!r) return "";
+    const v = c => r[4 + d.cols.indexOf(c)], g = r[2];
+    return statLine(g, v("pts"), v("ast"), v("oreb") + v("dreb"), v("blk"), v("stl"));
+  }
+  const season = cs.scope === "game" ? (gameById[$("g" + k).value] || {}).season : $("cSeason").value;
+  const d = season && boxFile(`data/land/players_${season}.json`); if (!d) return "";
+  const ci = c => d.cols.indexOf(c), gid = $("g" + k).value;
+  rows = d.rows.filter(r => r[ci("pid")] === id && (cs.scope !== "game" || r[ci("g")] === gid));
+  if (cs.q !== "all" || !rows.length) return rows.length ? "" : "";
+  const sum = c => rows.reduce((a, r) => a + r[ci(c)], 0);
+  return statLine(rows.length, sum("pts"), sum("ast"), sum("oreb") + sum("dreb"), sum("blk"), sum("stl"));
+}
+function statLine(g, pts, ast, reb, blk, stl) {
+  const f = v => (v / g).toFixed(1), one = g === 1;
+  return one ? `${pts} PTS · ${reb} REB · ${ast} AST · ${blk} BLK · ${stl} STL`
+    : `${f(pts)} PTS · ${f(reb)} REB · ${f(ast)} AST · ${f(blk)} BLK · ${f(stl)} STL per game`;
+}
 function drawCmp() {
   updateUrlCmp();
   window._g = {};
@@ -978,7 +1010,7 @@ function drawCmp() {
     const list = sideShots(k);
     const passes = cs.color === "passes" && (cs.mode === "heat" || cs.mode === "auto");
     const stat = passes ? `${list.length} assists · ${list.filter(s => s.v === 3).length} to 3PT` : "";
-    return { k, title: p.n, tag: p.t, short: p.n.split(" ").slice(-1)[0], list, stat,
+    return { k, title: p.n, tag: p.t, short: p.n.split(" ").slice(-1)[0], list, stat, stat2: boxLine(k),
              sub: cs.scope !== "game" ? new Set(list.map(s => s.g)).size + " games" : "" };
   });
   everyStop();
