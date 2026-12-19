@@ -424,8 +424,8 @@ function heatLegend(sides, colorBy) {
   else {   // frequency: each court is scaled to its own busiest spot
     const unit = colorBy === "passes" ? "assisted shots" : "shots";
     rows = sides.filter(sd => sd.list && sd.list.length).map((sd, i) => {
-      const v = heatMarks.maxes[i] || 0;
-      return line("rare", `${v < 0.1 ? v.toFixed(2) : v.toFixed(1)} ${unit}/ft²`, esc(sd.short || sd.title || ""));
+      const v = (heatMarks.maxes[i] || 0) * 10.7639;   // per ft² -> per m²
+      return line("rare", `${v < 1 ? v.toFixed(2) : Math.round(v)} ${unit}/m²`, esc(sd.short || sd.title || ""));
     });
   }
   return `<div class="panel" style="grid-column:1/-1;padding:8px 12px">${rows.join("")}</div>`;
