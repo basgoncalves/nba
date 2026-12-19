@@ -1,20 +1,20 @@
 name: Update shot map data
-# Downloads new games (scheduled or manual runs), then rebuilds and publishes the site.
-# Page or build changes pushed to main only rebuild and publish.
+# Rebuilds and publishes the site: after each data download, and straight away when the page or build is pushed.
 on:
-  schedule:
-    - cron: "17 * * * *"   # hourly: new games appear quickly and the backfill grows step by step
+  workflow_run:
+    workflows: ["Fetch shot map data"]
+    types: [completed]
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["shotmap/index.html", "shotmap/build.py", ".github/workflows/update-shotmap.yml"]
+    paths: ["shotmap/index.html", "shotmap/build.py", "shotmap/train_model.py", "shotmap/sw.js", "shotmap/app/**", ".github/workflows/update-shotmap.yml"]
 permissions:
   contents: write
   pages: write
   id-token: write
 concurrency:
-  group: shotmap
-  cancel-in-progress: false
+  group: shotmap-pages
+  cancel-in-progress: true   # only the newest build matters
 jobs:
   update:
     runs-on: ubuntu-latest
@@ -24,24 +24,9 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with: { ref: main }   # after a download, build the commit that holds the new games
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-
-      - name: Download new games
-        if: github.event_name != 'push'
-        working-directory: shotmap
-        env: { MAX_MINUTES: "40" }   # publish what we have after ~40 min; the next run continues
-        run: python fetch.py
-
-      - name: Save new game files
-        if: github.event_name != 'push'
-        run: |
-          git config user.name "shot-map-bot"
-          git config user.email "actions@users.noreply.github.com"
-          git add shotmap/raw
-          git diff --cached --quiet && exit 0
-          git commit -q -m "Add shot data"
-          git pull --rebase -q && git push -q
 
       - name: Build site
         run: |

@@ -1,0 +1,32 @@
+name: Fetch shot map data
+# Downloads new games and commits them. Publishing is done by "Update shot map data", which starts when this finishes,
+# so page changes pushed in the meantime never wait for a download.
+on:
+  schedule:
+    - cron: "17 * * * *"   # hourly
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: shotmap-fetch
+  cancel-in-progress: false
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Download new games
+        working-directory: shotmap
+        env: { MAX_MINUTES: "15" }   # the backfill is done: new games take a few minutes
+        run: python fetch.py
+      - name: Save new game files
+        run: |
+          git config user.name "shot-map-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add shotmap/raw
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Add shot data"
+          git pull --rebase -q && git push -q
