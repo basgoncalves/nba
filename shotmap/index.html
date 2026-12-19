@@ -1550,6 +1550,7 @@ const BF = {
   pace: ["Pace: avg poss of A and B − avg", "pace"],
   elo: ["Elo spread / 2 (FiveThirtyEight, incl. home)", "Elo"],
   kp: ["Tempo-free expected points (pace × ratings)", "xPts"],
+  ml: ["Trained model's points (Model 5)", "trained"],
   home: ["Home (+1) / away (−1)", "home"],
   h2h: ["Head-to-head margin (shrunk)", "h2h"],
   rest: ["A days of rest (max 4)", "A rest"],
@@ -1565,6 +1566,8 @@ const BF_TPL = [
   ["Model 2 · Elo (FiveThirtyEight)", "league avg + half scoring/defence form + Elo spread", BF_DEFAULT],
   ["Model 3 · tempo-free + Elo", "expected possessions × A offensive rating × B defensive rating / league (Oliver; KenPom-style), recency-weighted and carried over seasons, + home + Elo",
     [[1, "kp", 1], [1.2, "home", 1], [0.3, "elo", 1]]],
+  ["Model 5 · trained (ridge regression incl. missing players)", "fitted offline on every season but the last three, checked on those three, then refitted on all: tempo-free points, Elo, home, rest, back-to-backs and the points / plus-minus of regulars who did not play",
+    [[1, "ml", 1]]],
   ["Model 4 · tempo-free + Elo + rest + form", "Model 3 plus each team's days of rest, back-to-backs and last-5-game form",
     [[1, "kp", 1], [1.2, "home", 1], [0.3, "elo", 1], [0.3, "rest", 1], [-0.3, "orest", 1], [-1, "b2b", 1], [1, "ob2b", 1], [0.1, "off5", 1], [0.1, "def5", 1]]],
 ];
@@ -1604,6 +1607,7 @@ function btEngine(T) {
       rec.side.push({ team: tm[i].t, opp: tm[1 - i].t, home: tm[i].t === g.home, pts: tm[i].pts, ok: A.n >= 5 && B.n >= 5,
         f: { ...btFeatures(s, A, B, tm[i].t, tm[1 - i].t, tm[i].t === g.home, g.date), elo: (E(tm[i].t) - E(tm[1 - i].t) + (tm[i].t === g.home ? 100 : -100)) / 28 / 2,
           kp: btKp(tf(tm[i].t), tf(tm[1 - i].t), TL) } });
+      { const sd = rec.side[i], m = bt.M5 && bt.M5.pred[g.id]; sd.f.ml = m && m[tm[i].t] != null ? m[tm[i].t] : sd.f.kp; }
     }
     out.push(rec);
     { // tempo-free update: points per 100 possessions scored / allowed and pace, for both teams and the league
@@ -1727,6 +1731,7 @@ async function initBet() {
   if (!bt.init) {
     bt.init = true;
     const T = await laGet("data/land/teams.json");
+    try { bt.M5 = await laGet("data/land/model5.json"); } catch (e) { bt.M5 = null; }
     bt.terms = btLoad(); bt.G = btEngine(T);
     bt.season = [...new Set(games.map(g => g.season))].sort().pop();
     const teams = [...new Set(bt.G.filter(g => g.season === bt.season).flatMap(g => g.side.map(s => s.team)))].sort();
@@ -1734,7 +1739,7 @@ async function initBet() {
     try { bt.P = await laGet(`data/land/players_${bt.season}.json`); } catch (e) { bt.P = null; }
     chips("btView", [["cal", "Calendar"], ["hist", "Historical prediction"]], bt, "view", drawBetAll);
     $("btSquads").onchange = e => { const id = e.target.dataset?.pid; if (!id) return; e.target.checked ? delete bt.out[id] : bt.out[id] = 1; drawBet(); };
-    $("iBet").innerHTML = `<b>Elo</b> follows FiveThirtyEight's NBA Elo: every team starts at 1500, the home team gets +100, after each game the winner takes K·(MOV+3)^0.8/(7.5+0.006·Elo difference)·(1 − its expected win chance) points from the loser with K = 20, ratings move 25% back to 1505 between seasons, and 28 Elo points ≈ 1 point of spread. Each team gets half the spread. ` +
+    $("iBet").innerHTML = (bt.M5 ? `<b>Model 5</b> is trained on the server from every past box score (ridge regression). On the seasons it had not seen (${bt.M5.test.seasons.join(", ")}) it scored R² ${bt.M5.test.model5[0].toFixed(3)} and picked ${(100 * bt.M5.test.model5[2]).toFixed(1)}% of winners, against R² ${bt.M5.test.model3[0].toFixed(3)} and ${(100 * bt.M5.test.model3[2]).toFixed(1)}% for Model 3's predictors alone. Its players term uses the regulars who did not play; for future games, untick them in Players available. ` : "") + `<b>Elo</b> follows FiveThirtyEight's NBA Elo: every team starts at 1500, the home team gets +100, after each game the winner takes K·(MOV+3)^0.8/(7.5+0.006·Elo difference)·(1 − its expected win chance) points from the loser with K = 20, ratings move 25% back to 1505 between seasons, and 28 Elo points ≈ 1 point of spread. Each team gets half the spread. ` +
       `Each term is a coefficient × a predictor raised to an exponent (signed, so negative values stay negative; 1 = linear). Predictors come only from games before the one predicted, in the same season; a team needs 5 games before its games are scored. ` +
       `"A" is the team whose points are predicted, "B" its opponent; avg = league average this season. ` +
       `<b>Optimise coefficients</b> finds the coefficients (least squares) and the exponents (searched between 0.25 and 3) that make the predictions closest to the real points of past games in the chosen seasons, using the predictors you picked. ` +
@@ -1757,8 +1762,18 @@ function btPair() {
   const date = bt.game ? bt.game.date : new Date().toISOString();
   const el = (X, Y, home) => (bt.E(X) - bt.E(Y) + (home ? 100 : -100)) / 28 / 2;
   const kp = (X, Y) => bt.tf[X] && bt.tf[Y] ? btKp(bt.tf[X], bt.tf[Y], bt.TL) : s.lg.pts / s.lg.n;
-  return { a: { team: A, f: { ...btFeatures(s, s.team[A], s.team[H], A, H, false, date), elo: el(A, H, false), kp: kp(A, H) }, ok: s.team[A].n >= 5 && s.team[H].n >= 5 },
-           h: { team: H, f: { ...btFeatures(s, s.team[H], s.team[A], H, A, true, date), elo: el(H, A, true), kp: kp(H, A) }, ok: true } };
+  // trained model for a game not yet played: its weights x today's features; missing regulars = the unticked players
+  const ml = (X, Y, home, f) => {
+    if (!bt.M5) return f.kp;
+    const miss = t => (bt.sq && bt.sq[t] || []).filter(p => bt.out[p.id]).reduce((a, p) => { const r = bt.M5.players[p.id] || [p.ppg, 0]; return [a[0] - r[0], a[1] - r[1]]; }, [0, 0]);
+    const [ra, pa] = miss(X), [rb, pb] = miss(Y);
+    const v = { kp: f.kp, elo: f.elo, home: home ? 1 : -1, rest: f.rest, orest: f.orest, b2b: f.b2b, ob2b: f.ob2b, ros: ra, oros: rb, rpm: pa, orpm: pb };
+    return bt.M5.weights[0] + bt.M5.features.reduce((a, k, i) => a + bt.M5.weights[i + 1] * (v[k] || 0), 0);
+  };
+  const fa = { ...btFeatures(s, s.team[A], s.team[H], A, H, false, date), elo: el(A, H, false), kp: kp(A, H) };
+  const fh = { ...btFeatures(s, s.team[H], s.team[A], H, A, true, date), elo: el(H, A, true), kp: kp(H, A) };
+  fa.ml = ml(A, H, false, fa); fh.ml = ml(H, A, true, fh);
+  return { a: { team: A, f: fa, ok: s.team[A].n >= 5 && s.team[H].n >= 5 }, h: { team: H, f: fh, ok: true } };
 }
 function btSquad(team) {
   if (!bt.P) return [];
@@ -1769,11 +1784,13 @@ function btSquad(team) {
 }
 function drawBet() {
   if (!bt.G) return;
-  const A = $("btAway").value, H = $("btHome").value, P = btPair();
+  const A = $("btAway").value, H = $("btHome").value;
+  bt.sq = { [A]: btSquad(A), [H]: btSquad(H) };
+  const P = btPair();
   if (!P || A === H) { $("btPred").innerHTML = '<div class="hint">Pick two different teams with games this season.</div>'; $("btSquads").innerHTML = ""; return; }
   const past = P.g && bt.game && bt.game.past;
-  const sq = past ? {} : { [A]: btSquad(A), [H]: btSquad(H) };
-  const miss = t => (sq[t] || []).filter(p => bt.out[p.id]).reduce((s, p) => s + bt.MISS * p.share, 0);
+  const sq = past ? {} : bt.sq, usesML = bt.terms.some(t => t[1] === "ml");
+  const miss = t => usesML ? 0 : (sq[t] || []).filter(p => bt.out[p.id]).reduce((s, p) => s + bt.MISS * p.share, 0);
   const pa = btScore(P.a.f) - miss(A), ph = btScore(P.h.f) - miss(H), m = ph - pa, pH = PHI(m / bt.sdM);
   $("btTitle").textContent = past ? `Predicted vs actual · ${new Date(P.g.date + "T12:00").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}` : bt.game ? `Prediction · ${new Date(bt.game.date).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}` : "Predicted score";
   const act = (sd) => past ? `<div class="hint">actual <b style="color:var(--text)">${sd.pts}</b></div>` : "";

@@ -188,6 +188,12 @@ for season in sorted(os.listdir(os.path.join(here, "raw"))):
     json.dump({"cols": [f"{p}_{c}" for p in QP for c in ("pts", "fga", "fgm")],
                "players": {pid: [P["n"], P["t"], P["g"], *P["v"]] for pid, P in Q.items() if P["g"] and P["v"][1] + P["v"][4] + P["v"][7] + P["v"][10]}},
               open(os.path.join(land, f"quarters_{season}.json"), "w"), separators=(",", ":"))
+# trained prediction model (Prediction tab, Model 5)
+try:
+    import subprocess
+    subprocess.run([sys.executable, os.path.join(here, "train_model.py"), land], check=True)
+except Exception as e:
+    print("model 5 not trained:", e)
 print(f"landscape: {len(team_rows)} team-games, {sum(len(S['rows']) for S in pseason.values())} player-games")
 
 size = sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(out) for f in fs)

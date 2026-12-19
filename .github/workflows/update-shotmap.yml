@@ -44,7 +44,9 @@ jobs:
           git pull --rebase -q && git push -q
 
       - name: Build site
-        run: python shotmap/build.py _site
+        run: |
+          pip install -q numpy   # for the trained prediction model
+          python shotmap/build.py _site
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
