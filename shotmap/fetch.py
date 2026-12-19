@@ -214,6 +214,36 @@ json.dump(left, open("raw/pending.json", "w"), separators=(",", ":"))
 print(f"{len(left)} games pending for the next run")
 
 
+# ---------------------------------------------------------------- MVP ladder top 2 (default players in Compare players)
+# raw/mvp.json keeps the last good result; if NBA.com cannot be reached or parsed, it is left as it is.
+def update_mvp():
+    import re, html
+    try:
+        req = urllib.request.Request("https://www.nba.com/mvp-ladder", headers={"User-Agent": UA})
+        page = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "ignore")
+        links = re.findall(r'href="(/news/kia-mvp-ladder-[a-z0-9-]+)"', page)
+        if not links:
+            return print("mvp: no ladder link found")
+        req = urllib.request.Request("https://www.nba.com" + links[0], headers={"User-Agent": UA})
+        art = html.unescape(urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "ignore"))
+        text = re.sub(r"<[^>]+>", "\n", art)
+        top = []
+        for rank in ("1", "2"):
+            m = re.search(r"(?m)^\s*" + rank + r"\.\s+([A-Z][\w'.\- \u00C0-\u017F]+?),\s", text)
+            if m:
+                top.append(m.group(1).strip())
+        if len(top) == 2:
+            json.dump({"updated": date.today().isoformat(), "source": "NBA.com Kia MVP Ladder " + links[0], "top": top},
+                      open("raw/mvp.json", "w"))
+            print("mvp:", top)
+        else:
+            print("mvp: could not read the top 2 from", links[0])
+    except Exception as e:
+        print("mvp: not updated", e)
+
+
+update_mvp()
+
 # ---------------------------------------------------------------- player heights (for the 3D view)
 # raw/heights.json: {playerId: height in inches}; 0 = looked up, not found. Only new players are fetched.
 heights = load_json("raw/heights.json", {})

@@ -916,9 +916,13 @@ async function openCompare(a, b, scope, gid) {
   if (gid) { $("ga").value = gid; $("gb").value = gid; }
   drawCmp();
 }
-function defaultCompare() {
-  const s = $("cSeason").value, top = players.filter(p => p.seasons.includes(s)).slice(0, 2);
-  if (top.length === 2) openCompare(top[0].id, top[1].id, "season");
+// default pair: the top 2 of the NBA.com Kia MVP Ladder (raw/mvp.json, refreshed by fetch.py); else the season's top shooters
+async function defaultCompare() {
+  const s = $("cSeason").value, norm = t => t.normalize("NFKD").replace(/[^a-z ]/gi, "").toLowerCase().trim();
+  let ids = [];
+  try { const m = await getJSON("raw/mvp.json"); ids = (m.top || []).map(n => (players.find(p => norm(p.n) === norm(n)) || {}).id).filter(Boolean); } catch (e) {}
+  if (ids.length < 2) ids = players.filter(p => p.seasons.includes(s)).slice(0, 2).map(p => p.id);
+  if (ids.length === 2) openCompare(ids[0], ids[1], "season");
 }
 function sideShots(k) {
   if (!cs[k]) return [];
