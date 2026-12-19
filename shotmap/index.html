@@ -397,6 +397,7 @@ function heatMarks(list, colorBy) {
   });
   const sig = list.length > 400 ? 3.2 : 4.5, A = blur(att, W, H, sig), M = blur(made, W, H, sig);
   let max = 0; for (const v of A) max = Math.max(max, v);
+  (heatMarks.maxes = heatMarks.maxes || []).push(max / (C * C / 100));   // peak, as shots per square foot
   const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
   const cx = cv.getContext("2d"), img = cx.createImageData(W, H);
   for (let i = 0; i < W * H; i++) {
@@ -408,6 +409,22 @@ function heatMarks(list, colorBy) {
   }
   cx.putImageData(img, 0, 0);
   return `<image href="${cv.toDataURL()}" x="-250" y="0" width="500" height="470" preserveAspectRatio="none" style="filter:blur(2px)"/>`;
+}
+
+// colour scale under the heat maps, in numbers: blue = low end, red = high end
+function heatLegend(sides, colorBy) {
+  const bar = `<span style="display:block;width:100%;height:12px;border-radius:6px;background:linear-gradient(90deg,${[0, .25, .5, .75, 1].map(p => `rgb(${ramp(JET, p).join(",")})`).join(",")})"></span>`;
+  const ticks = (vals) => `<div style="display:flex;justify-content:space-between;font-size:12px;margin-top:2px">${vals.map(v => `<span>${v}</span>`).join("")}</div>`;
+  let rows;
+  if (colorBy === "fg") rows = [["FG% (where they shoot from)", ["≤25%", "36%", "48%", "59%", "≥70%"]]];
+  else if (colorBy === "ast") rows = [["Share of made shots that were assisted", ["0%", "25%", "50%", "75%", "100%"]]];
+  else {   // frequency: colour = (density / peak)^0.55, so a ramp position p is p^(1/0.55) of each player's peak
+    const named = sides.filter(sd => sd.list && sd.list.length);
+    rows = named.map((sd, i) => [`${esc(sd.short || sd.title || "")} · ${colorBy === "passes" ? "assisted shots" : "shots"} per ft² over ${sd.sub || "the selection"}`,
+      [0, .25, .5, .75, 1].map(p => { const v = Math.pow(p, 1 / 0.55) * (heatMarks.maxes[i] || 0); return v === 0 ? "0" : v < 0.1 ? v.toFixed(2) : v.toFixed(1); })]);
+  }
+  const extra = colorBy === "fg" || colorBy === "ast" ? `<div class="hint" style="font-size:12px;margin-top:4px">Faded areas have few shots.</div>` : "";
+  return `<div class="panel" style="grid-column:1/-1;padding:8px 12px">${rows.map(([t, v]) => `<div class="hint" style="font-size:12px;margin:4px 0 2px">${t}</div>${bar}${ticks(v)}`).join("")}${extra}</div>`;
 }
 
 // ---------- stats ----------
@@ -918,6 +935,7 @@ function scopeText(k) {
 function drawPair(courtsId, zonesId, sides, mode, colorBy) {
   const big = Math.max(0, ...sides.map(s => s.list.length));
   const kind = mode === "auto" ? (big > 150 ? "heat" : "dots") : mode;
+  heatMarks.maxes = [];
   $(courtsId).innerHTML = sides.map(({ k, title, tag, sub, list, empty, stat }) => {
     if (empty) return `<div class="court ${k}"><h3 class="hint">${empty}</h3><svg viewBox="${VB}">${courtLines()}</svg></div>`;
     const S = summary(list); window._g[courtsId + k] = list.filter(inCourt);
@@ -929,7 +947,7 @@ function drawPair(courtsId, zonesId, sides, mode, colorBy) {
       <svg viewBox="${VB}">${kind === "heat" ? marks + lines : lines + marks}</svg></div>`;
   }).join("");
   $("legDots").classList.toggle("hide", kind !== "dots"); $("legHex").classList.toggle("hide", kind !== "hex");
-  $("legHeat").classList.toggle("hide", kind !== "heat");
+  $("legHeat").classList.add("hide");   // heat maps carry their own numeric legend under the courts
   const LEG = { fg: ["FG% in each area (faint = few shots)", "25% → 70%"],
                 ast: ["Share of made shots that were assisted", "0% → 100%"],
                 passes: ["Where this player's passes led to made shots", "rare → most"],
@@ -948,6 +966,7 @@ function drawPair(courtsId, zonesId, sides, mode, colorBy) {
     h += row(z, `${a.m}/${a.a} · ${pct(a.m, a.a)} · ${pct(a.a, A.fga)}`, `${b.m}/${b.a} · ${pct(b.m, b.a)} · ${pct(b.a, B.fga)}`, cmp(a.m / a.a, b.m / b.a, a.a, b.a));
   });
   $(zonesId).innerHTML = h;
+  if (kind === "heat") $(courtsId).insertAdjacentHTML("beforeend", heatLegend(sides, colorBy));
 }
 function drawCmp() {
   updateUrlCmp();
