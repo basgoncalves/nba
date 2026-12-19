@@ -251,7 +251,8 @@ addEventListener("DOMContentLoaded", () => {
       <div class="row" style="margin-top:6px;gap:6px">
         <button class="chip" id="bfAdd">+ Add term</button>
         <span class="hint">fit on</span><select id="bfFit" style="width:auto"><option value="1">this season</option><option value="3" selected>last 3 seasons</option><option value="99">all seasons</option></select>
-        <button class="chip on" id="bfOpt">Optimise coefficients</button><button class="chip" id="bfReset">Reset</button></div>
+        <button class="chip on" id="bfOpt">Optimise coefficients</button><button class="chip" id="bfReset">Reset</button>
+        <select id="bfTpl" style="width:auto" aria-label="Template model"></select></div>
       <div class="hint" id="bfStat" style="font-size:12px;margin-top:4px"></div>
     </div>
     <div class="controls">
@@ -1557,6 +1558,11 @@ const BF = {
 };
 // default: league average + half of each team's season scoring/defence form + FiveThirtyEight's Elo point spread (which carries home court)
 const BF_DEFAULT = [[1, "lg", ""], [0.5, "off", ""], [0.5, "def", ""], [1, "elo", ""]];
+// template models (add new ones here): name, description, terms
+const BF_TPL = [
+  ["Model 1 · season averages", "league avg + A scoring + B defence + home + head-to-head", [[1, "lg", ""], [1, "off", ""], [1, "def", ""], [1.5, "home", ""], [1, "h2h", ""]]],
+  ["Model 2 · Elo (FiveThirtyEight)", "league avg + half scoring/defence form + Elo spread", BF_DEFAULT],
+];
 const bt = { type: "ml", out: {}, init: false, view: "cal", HOME: 1.5, MISS: 0.25, sdM: 12, sdT: 18 };
 const PHI = z => 0.5 * (1 + Math.tanh(0.7978845608 * (z + 0.044715 * z * z * z)));   // normal CDF
 const btLoad = () => { try { const t = JSON.parse(localStorage.getItem("nba.predModel.v2") || "null"); if (Array.isArray(t) && t.length) return t; } catch (e) {} return BF_DEFAULT.map(t => [...t]); };
@@ -1638,7 +1644,13 @@ function btEditorWire() {
   $("bfTerms").onchange = e => { const d = e.target.dataset; if (d.f !== undefined) bt.terms[+d.f][1] = e.target.value; else if (d.g !== undefined) bt.terms[+d.g][2] = e.target.value; else return; btModelChanged(); };
   $("bfTerms").onclick = e => { const i = e.target.dataset?.x; if (i === undefined) return; bt.terms.splice(+i, 1); btModelChanged(); };
   $("bfAdd").onclick = () => { bt.terms.push([0, "off5", ""]); btModelChanged(); };
-  $("bfReset").onclick = () => { bt.terms = BF_DEFAULT.map(t => [...t]); btModelChanged(); };
+  // template menu: loads a template's terms and set coefficients
+  $("bfTpl").innerHTML = BF_TPL.map(([n, d], i) => `<option value="${i}" title="${d}">${n}</option>`).join("");
+  try { $("bfTpl").value = localStorage.getItem("nba.predTpl") || "1"; } catch (e) { $("bfTpl").value = "1"; }
+  $("bfTpl").onchange = () => { try { localStorage.setItem("nba.predTpl", $("bfTpl").value); } catch (e) {}
+    $("bfStat").dataset.fit = ""; bt.terms = BF_TPL[+$("bfTpl").value][2].map(t => [...t]); btModelChanged(); };
+  // reset: the chosen template's predictors, with coefficients fitted to the current season
+  $("bfReset").onclick = () => { bt.terms = BF_TPL[+$("bfTpl").value][2].map(t => [...t]); const f = $("bfFit").value; $("bfFit").value = "1"; btOptimise(); $("bfFit").value = f; };
   $("bfOpt").onclick = btOptimise;
 }
 function drawFormulaText() { drawFormulaLine(); }
