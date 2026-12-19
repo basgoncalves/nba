@@ -414,11 +414,12 @@ function ramp(stops, p) {
   }
   return stops.at(-1)[1];
 }
-function heatMarks(list, colorBy) {
-  const C = 5, W = 100, H = 94, att = new Float32Array(W * H), made = new Float32Array(W * H);
+function heatMarks(list, colorBy, full) {
+  // full court: the grid covers both halves (Y from -470), otherwise the near half (Y 0..470)
+  const C = 5, W = 100, Y0 = full === true ? -470 : 0, H = full === true ? 188 : 94, att = new Float32Array(W * H), made = new Float32Array(W * H);
   if (colorBy === "ast") list = list.filter(s => s.m);   // share of made shots that were assisted
-  list.filter(inCourt).forEach(s => {
-    const gx = Math.floor((s.x + 250) / C), gy = Math.floor(Y(s.y) / C);
+  list.filter(full === true ? inFull : inCourt).forEach(s => {
+    const gx = Math.floor((s.x + 250) / C), gy = Math.floor((Y(s.y) - Y0) / C);
     if (gx < 0 || gx >= W || gy < 0 || gy >= H) return;
     att[gy * W + gx]++; if (colorBy === "ast" ? s.a : s.m) made[gy * W + gx]++;
   });
@@ -428,14 +429,14 @@ function heatMarks(list, colorBy) {
   const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
   const cx = cv.getContext("2d"), img = cx.createImageData(W, H);
   for (let i = 0; i < W * H; i++) {
-    const d = max ? A[i] / max : 0; if (d < 0.02) continue;
+    const d = max ? A[i] / max : 0; if (d < (full === true ? 0.006 : 0.02)) continue;   // far half is sparse: show it from lower densities
     const rgb = colorBy === "fg" ? ramp(JET, (M[i] / A[i] - 0.25) / 0.45)
       : colorBy === "ast" ? ramp(JET, M[i] / A[i]) : ramp(JET, Math.pow(d, 0.55));
     const ratio = colorBy === "fg" || colorBy === "ast";
     img.data.set([...rgb, Math.round(255 * Math.min(1, 0.25 + (ratio ? Math.pow(d, 0.5) : Math.pow(d, 0.35))) * 0.92)], i * 4);
   }
   cx.putImageData(img, 0, 0);
-  return `<image href="${cv.toDataURL()}" x="-250" y="0" width="500" height="470" preserveAspectRatio="none" style="filter:blur(2px)"/>`;
+  return `<image href="${cv.toDataURL()}" x="-250" y="${Y0}" width="500" height="${H * C}" preserveAspectRatio="none" style="filter:blur(2px)"/>`;
 }
 
 // colour scale under the heat maps, in numbers: blue = low end, red = high end
@@ -980,9 +981,9 @@ function drawPair(courtsId, zonesId, sides, mode, colorBy) {
     const far = Math.max(0, ...list.filter(s => Math.abs(s.x) <= 250).map(s => s.y)), full = far > 422 ? true : far > 332 ? "ext" : false;
     const S = summary(list); window._g[courtsId + k] = list.filter(full === true ? inFull : full ? inHalf : inCourt);
     // heat maps and hexagons cover the near half; shots beyond it are added as dots
-    const beyond = full && kind !== "dots" ? dotMarks(list.filter(s => !inCourt(s)), courtsId + k + "x", true) : "";
+    const beyond = full && kind === "hex" ? dotMarks(list.filter(s => !inCourt(s)), courtsId + k + "x", true) : "";
     const marks = !list.length ? `<text x="0" y="300" text-anchor="middle" fill="var(--dim)" font-size="22">No shots</text>`
-      : kind === "heat" ? heatMarks(list, colorBy) + beyond : kind === "hex" ? hexMarks(list, courtsId + k) + beyond : dotMarks(list, courtsId + k, full);
+      : kind === "heat" ? heatMarks(list, colorBy, full) : kind === "hex" ? hexMarks(list, courtsId + k) + beyond : dotMarks(list, courtsId + k, full);
     const lines = kind === "heat" ? courtLines(full).replaceAll('stroke="var(--line)"', 'stroke="#ffffff66"') : courtLines(full);
     return `<div class="court ${k}${full === true ? " full" : ""}"><h3>${esc(title)} <span class="hint">${tag || ""}</span></h3>
       <div class="stat">${stat || `FG ${S.fgm}/${S.fga} (${pct(S.fgm, S.fga)}) · 3PT ${S.m3}/${S.a3} (${pct(S.m3, S.a3)}) · eFG ${(100 * S.efg).toFixed(1)}%`}${sub ? " · " + sub : ""}${stat2 ? `<br>${stat2}` : ""}</div>
