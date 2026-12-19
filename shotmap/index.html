@@ -1549,6 +1549,7 @@ const BF = {
   deff: ["B allowed/100 poss − avg", "B drtg"],
   pace: ["Pace: avg poss of A and B − avg", "pace"],
   elo: ["Elo spread / 2 (FiveThirtyEight, incl. home)", "Elo"],
+  kp: ["Tempo-free expected points (pace × ratings)", "xPts"],
   home: ["Home (+1) / away (−1)", "home"],
   h2h: ["Head-to-head margin (shrunk)", "h2h"],
   rest: ["A days of rest (max 4)", "A rest"],
@@ -1562,6 +1563,8 @@ const BF_DEFAULT = [[1, "lg", 1], [0.5, "off", 1], [0.5, "def", 1], [1, "elo", 1
 const BF_TPL = [
   ["Model 1 · season averages", "league avg + A scoring + B defence + home + head-to-head", [[1, "lg", 1], [1, "off", 1], [1, "def", 1], [1.5, "home", 1], [1, "h2h", 1]]],
   ["Model 2 · Elo (FiveThirtyEight)", "league avg + half scoring/defence form + Elo spread", BF_DEFAULT],
+  ["Model 3 · tempo-free + Elo", "expected possessions × A offensive rating × B defensive rating / league (Oliver; KenPom-style), recency-weighted and carried over seasons, + home + Elo",
+    [[1, "kp", 1], [1.2, "home", 1], [0.3, "elo", 1]]],
 ];
 const bt = { type: "ml", out: {}, init: false, view: "cal", HOME: 1.5, MISS: 0.25, sdM: 12, sdT: 18 };
 const PHI = z => 0.5 * (1 + Math.tanh(0.7978845608 * (z + 0.044715 * z * z * z)));   // normal CDF
@@ -1569,6 +1572,9 @@ const btLoad = () => { try { const t = JSON.parse(localStorage.getItem("nba.pred
 const btSave = () => { try { localStorage.setItem("nba.predModel.v2", JSON.stringify(bt.terms)); } catch (e) {} };
 // (possessions: the landscape section defines poss(fga, fta, tov, oreb))
 
+// tempo-free expected points (Dean Oliver's method, as used by KenPom): possessions = paceA·paceB/league pace,
+// points = possessions × A offence × B defence / league efficiency / 100
+const btKp = (A, B, L) => (A.p * B.p / L.p) * (A.o * B.d / L.o) / 100;
 // one pass over all games in date order, keeping each team's season totals; the features of each game come from before it
 function btEngine(T) {
   const ci = c => T.cols.indexOf(c), by = {};
@@ -1580,19 +1586,30 @@ function btEngine(T) {
   const st = {}, out = [];
   // FiveThirtyEight NBA Elo: start 1500, K 20, home +100, margin-of-victory multiplier, 25% reversion to 1505 between seasons
   const elo = {}, eloSeason = {}, E = t => elo[t] ?? 1500;
+  // tempo-free ratings: exponentially weighted (each game counts 8%), shrunk 1/3 to the league mean at a new season
+  const TF = {}, tfSeason = {}, TL = { o: 110, p: 99 }, AL = 0.08;
+  const tf = t => TF[t] = TF[t] || { o: TL.o, d: TL.o, p: TL.p };
   const S = season => st[season] = st[season] || { team: {}, lg: { pts: 0, n: 0, poss: 0 }, h2h: {} };
   const teamOf = (s, t) => s.team[t] = s.team[t] || { n: 0, pts: 0, opp: 0, poss: 0, last: null, l5: [], o5: [] };
   for (const g of G) {
     const s = S(g.season), [x, y] = g.rows, rec = { id: g.id, date: g.date, season: g.season, side: [] };
+    [x, y].forEach(r => { const t = r[ci("team")]; if (tfSeason[t] !== g.season) { const v = tf(t); if (tfSeason[t]) { v.o += (TL.o - v.o) / 3; v.d += (TL.o - v.d) / 3; v.p += (TL.p - v.p) / 3; } tfSeason[t] = g.season; } });
     [x, y].forEach(r => { const t = r[ci("team")]; if (eloSeason[t] !== g.season) { if (eloSeason[t]) elo[t] = 0.75 * E(t) + 0.25 * 1505; eloSeason[t] = g.season; } });
     const tm = [x, y].map(r => ({ t: r[ci("team")], o: r[ci("opp")], pts: r[ci("pts")], opp: r[ci("o_pts")],
       p: poss(r[ci("fga")], r[ci("fta")], r[ci("tov")], r[ci("oreb")]) }));
     for (let i = 0; i < 2; i++) {
       const A = teamOf(s, tm[i].t), B = teamOf(s, tm[1 - i].t);
       rec.side.push({ team: tm[i].t, opp: tm[1 - i].t, home: tm[i].t === g.home, pts: tm[i].pts, ok: A.n >= 5 && B.n >= 5,
-        f: { ...btFeatures(s, A, B, tm[i].t, tm[1 - i].t, tm[i].t === g.home, g.date), elo: (E(tm[i].t) - E(tm[1 - i].t) + (tm[i].t === g.home ? 100 : -100)) / 28 / 2 } });
+        f: { ...btFeatures(s, A, B, tm[i].t, tm[1 - i].t, tm[i].t === g.home, g.date), elo: (E(tm[i].t) - E(tm[1 - i].t) + (tm[i].t === g.home ? 100 : -100)) / 28 / 2,
+          kp: btKp(tf(tm[i].t), tf(tm[1 - i].t), TL) } });
     }
     out.push(rec);
+    { // tempo-free update: points per 100 possessions scored / allowed and pace, for both teams and the league
+      const ps = (tm[0].p + tm[1].p) / 2;
+      tm.forEach((r, i) => { const v = tf(r.t), o = 100 * r.pts / ps, d = 100 * r.opp / ps;
+        v.o += AL * (o - v.o); v.d += AL * (d - v.d); v.p += AL * (ps - v.p); TL.o += 0.01 * (o - TL.o); });
+      TL.p += 0.01 * (ps - TL.p);
+    }
     { // Elo update after the game
       const [p, q] = tm, hp = p.t === g.home ? 100 : -100, dp = E(p.t) + hp - E(q.t), win = p.pts > p.opp ? p : q, lose = win === p ? q : p;
       const ed = win === p ? dp : -dp, exp = 1 / (1 + 10 ** (-ed / 400)), mov = Math.abs(p.pts - p.opp);
@@ -1605,6 +1622,7 @@ function btEngine(T) {
       s.lg.pts += r.pts; s.lg.n++; s.lg.poss += r.p;
       const k = r.t + ">" + r.o, h = s.h2h[k] = s.h2h[k] || { n: 0, m: 0 }; h.n++; h.m += r.pts - r.opp; });
   }
+  bt.tf = TF; bt.TL = { ...TL };
   bt.state = st; bt.elo = { ...elo }; bt.E = t => bt.elo[t] ?? 1500; return out;
 }
 function btFeatures(s, A, B, ta, tb, isHome, date) {
@@ -1681,7 +1699,7 @@ function btOptimise() {
   };
   let P = bt.terms.map(t => t[2]), best = fit(P);
   // exponents: only for predictors that vary in size (not the constant, home/away or the 0/1 flags)
-  const flat = new Set(["one", "lg", "home", "b2b", "ob2b"]);   // league avg is the baseline: kept linear
+  const flat = new Set(["one", "lg", "kp", "home", "b2b", "ob2b"]);   // league avg is the baseline: kept linear
   for (let round = 0; round < 3; round++) bt.terms.forEach((t, i) => {
     if (flat.has(t[1])) return;
     for (const m of [0.5, 0.7, 0.85, 1.15, 1.4, 2]) { const Q = P.slice(); Q[i] = Math.min(3, Math.max(0.25, P[i] * m)); const r = fit(Q); if (r.sse < best.sse) { best = r; P = Q; } }
@@ -1736,8 +1754,9 @@ function btPair() {
   const s = bt.state[bt.season]; if (!s || !s.team[A] || !s.team[H]) return null;
   const date = bt.game ? bt.game.date : new Date().toISOString();
   const el = (X, Y, home) => (bt.E(X) - bt.E(Y) + (home ? 100 : -100)) / 28 / 2;
-  return { a: { team: A, f: { ...btFeatures(s, s.team[A], s.team[H], A, H, false, date), elo: el(A, H, false) }, ok: s.team[A].n >= 5 && s.team[H].n >= 5 },
-           h: { team: H, f: { ...btFeatures(s, s.team[H], s.team[A], H, A, true, date), elo: el(H, A, true) }, ok: true } };
+  const kp = (X, Y) => bt.tf[X] && bt.tf[Y] ? btKp(bt.tf[X], bt.tf[Y], bt.TL) : s.lg.pts / s.lg.n;
+  return { a: { team: A, f: { ...btFeatures(s, s.team[A], s.team[H], A, H, false, date), elo: el(A, H, false), kp: kp(A, H) }, ok: s.team[A].n >= 5 && s.team[H].n >= 5 },
+           h: { team: H, f: { ...btFeatures(s, s.team[H], s.team[A], H, A, true, date), elo: el(H, A, true), kp: kp(H, A) }, ok: true } };
 }
 function btSquad(team) {
   if (!bt.P) return [];
