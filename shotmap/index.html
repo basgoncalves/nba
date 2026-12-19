@@ -1565,6 +1565,8 @@ const BF_TPL = [
   ["Model 2 · Elo (FiveThirtyEight)", "league avg + half scoring/defence form + Elo spread", BF_DEFAULT],
   ["Model 3 · tempo-free + Elo", "expected possessions × A offensive rating × B defensive rating / league (Oliver; KenPom-style), recency-weighted and carried over seasons, + home + Elo",
     [[1, "kp", 1], [1.2, "home", 1], [0.3, "elo", 1]]],
+  ["Model 4 · tempo-free + Elo + rest + form", "Model 3 plus each team's days of rest, back-to-backs and last-5-game form",
+    [[1, "kp", 1], [1.2, "home", 1], [0.3, "elo", 1], [0.3, "rest", 1], [-0.3, "orest", 1], [-1, "b2b", 1], [1, "ob2b", 1], [0.1, "off5", 1], [0.1, "def5", 1]]],
 ];
 const bt = { type: "ml", out: {}, init: false, view: "cal", HOME: 1.5, MISS: 0.25, sdM: 12, sdT: 18 };
 const PHI = z => 0.5 * (1 + Math.tanh(0.7978845608 * (z + 0.044715 * z * z * z)));   // normal CDF
@@ -1574,7 +1576,7 @@ const btSave = () => { try { localStorage.setItem("nba.predModel.v2", JSON.strin
 
 // tempo-free expected points (Dean Oliver's method, as used by KenPom): possessions = paceA·paceB/league pace,
 // points = possessions × A offence × B defence / league efficiency / 100
-const btKp = (A, B, L) => (A.p * B.p / L.p) * (A.o * B.d / L.o) / 100;
+const btKp = (A, B, L) => { const v = (A.p * B.p / L.p) * (A.o * B.d / L.o) / 100; return isFinite(v) ? v : 110; };
 // one pass over all games in date order, keeping each team's season totals; the features of each game come from before it
 function btEngine(T) {
   const ci = c => T.cols.indexOf(c), by = {};
@@ -1606,9 +1608,9 @@ function btEngine(T) {
     out.push(rec);
     { // tempo-free update: points per 100 possessions scored / allowed and pace, for both teams and the league
       const ps = (tm[0].p + tm[1].p) / 2;
-      tm.forEach((r, i) => { const v = tf(r.t), o = 100 * r.pts / ps, d = 100 * r.opp / ps;
+      if (ps > 60 && ps < 140) tm.forEach((r, i) => { const v = tf(r.t), o = 100 * r.pts / ps, d = 100 * r.opp / ps;
         v.o += AL * (o - v.o); v.d += AL * (d - v.d); v.p += AL * (ps - v.p); TL.o += 0.01 * (o - TL.o); });
-      TL.p += 0.01 * (ps - TL.p);
+      if (ps > 60 && ps < 140) TL.p += 0.01 * (ps - TL.p);
     }
     { // Elo update after the game
       const [p, q] = tm, hp = p.t === g.home ? 100 : -100, dp = E(p.t) + hp - E(q.t), win = p.pts > p.opp ? p : q, lose = win === p ? q : p;
@@ -1679,7 +1681,7 @@ function drawFormulaText() { drawFormulaLine(); }
 function btOptimise() {
   const seasons = [...new Set(bt.G.map(g => g.season))].sort().slice(-+$("bfFit").value);
   const F = [], y = [];
-  bt.G.forEach(g => { if (!seasons.includes(g.season)) return; g.side.forEach(sd => { if (sd.ok) { F.push(sd.f); y.push(sd.pts); } }); });
+  bt.G.forEach(g => { if (!seasons.includes(g.season)) return; g.side.forEach(sd => { if (sd.ok && bt.terms.every(t => isFinite(btVal(sd.f, t)))) { F.push(sd.f); y.push(sd.pts); } }); });
   const k = bt.terms.length; if (F.length < k * 5) { $("bfStat").textContent = "Not enough games to fit."; return; }
   // least squares for the coefficients with the exponents fixed; returns the coefficients and the squared error
   const fit = P => {
@@ -1712,7 +1714,7 @@ function btOptimise() {
 function btEvaluate() {
   let n = 0, e = 0, et = 0, right = 0, sm = 0, st2 = 0; const XY = [];
   bt.G.forEach(g => { const [a, b] = g.side; if (!a.ok || !b.ok) return;
-    const pa = btScore(a.f), pb = btScore(b.f); g.pred = [pa, pb]; n++; XY.push([pa, a.pts], [pb, b.pts]);
+    const pa = btScore(a.f), pb = btScore(b.f); if (!isFinite(pa) || !isFinite(pb)) { g.pred = null; return; } g.pred = [pa, pb]; n++; XY.push([pa, a.pts], [pb, b.pts]);
     e += (Math.abs(pa - a.pts) + Math.abs(pb - b.pts)) / 2; et += Math.abs(pa + pb - a.pts - b.pts);
     if ((pa > pb) === (a.pts > b.pts)) right++;
     sm += ((pa - pb) - (a.pts - b.pts)) ** 2; st2 += ((pa + pb) - (a.pts + b.pts)) ** 2; });
