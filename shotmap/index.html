@@ -413,18 +413,22 @@ function heatMarks(list, colorBy) {
 
 // colour scale under the heat maps, in numbers: blue = low end, red = high end
 function heatLegend(sides, colorBy) {
-  const bar = `<span style="display:block;width:100%;height:12px;border-radius:6px;background:linear-gradient(90deg,${[0, .25, .5, .75, 1].map(p => `rgb(${ramp(JET, p).join(",")})`).join(",")})"></span>`;
-  const ticks = (vals) => `<div style="display:flex;justify-content:space-between;font-size:12px;margin-top:2px">${vals.map(v => `<span>${v}</span>`).join("")}</div>`;
+  // one line per scale: low value · colour bar · high value
+  const grad = `linear-gradient(90deg,${[0, .25, .5, .75, 1].map(p => `rgb(${ramp(JET, p).join(",")})`).join(",")})`;
+  const line = (lo, hi, cap) => `<div style="display:flex;align-items:center;gap:8px;margin:3px 0">
+      ${cap ? `<span class="hint" style="font-size:12px;min-width:5.5em">${cap}</span>` : ""}
+      <b style="font-size:13px;white-space:nowrap">${lo}</b><span style="flex:1;height:12px;border-radius:6px;background:${grad}"></span><b style="font-size:13px;white-space:nowrap">${hi}</b></div>`;
   let rows;
-  if (colorBy === "fg") rows = [["FG% (where they shoot from)", ["≤25%", "36%", "48%", "59%", "≥70%"]]];
-  else if (colorBy === "ast") rows = [["Share of made shots that were assisted", ["0%", "25%", "50%", "75%", "100%"]]];
-  else {   // frequency: colour = (density / peak)^0.55, so a ramp position p is p^(1/0.55) of each player's peak
-    const named = sides.filter(sd => sd.list && sd.list.length);
-    rows = named.map((sd, i) => [`${esc(sd.short || sd.title || "")} · ${colorBy === "passes" ? "assisted shots" : "shots"} per ft² over ${sd.sub || "the selection"}`,
-      [0, .25, .5, .75, 1].map(p => { const v = Math.pow(p, 1 / 0.55) * (heatMarks.maxes[i] || 0); return v === 0 ? "0" : v < 0.1 ? v.toFixed(2) : v.toFixed(1); })]);
+  if (colorBy === "fg") rows = [line("≤25%", "≥70%", "FG%")];
+  else if (colorBy === "ast") rows = [line("0%", "100%", "Assisted")];
+  else {   // frequency: each court is scaled to its own busiest spot
+    const unit = colorBy === "passes" ? "assisted shots" : "shots";
+    rows = sides.filter(sd => sd.list && sd.list.length).map((sd, i) => {
+      const v = heatMarks.maxes[i] || 0;
+      return line("rare", `${v < 0.1 ? v.toFixed(2) : v.toFixed(1)} ${unit}/ft²`, esc(sd.short || sd.title || ""));
+    });
   }
-  const extra = colorBy === "fg" || colorBy === "ast" ? `<div class="hint" style="font-size:12px;margin-top:4px">Faded areas have few shots.</div>` : "";
-  return `<div class="panel" style="grid-column:1/-1;padding:8px 12px">${rows.map(([t, v]) => `<div class="hint" style="font-size:12px;margin:4px 0 2px">${t}</div>${bar}${ticks(v)}`).join("")}${extra}</div>`;
+  return `<div class="panel" style="grid-column:1/-1;padding:8px 12px">${rows.join("")}</div>`;
 }
 
 // ---------- stats ----------
