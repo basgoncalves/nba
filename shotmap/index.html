@@ -2042,7 +2042,8 @@ async function drawLand() {
   let ents = await laEntities(upto);
   if (la.mode === "players") {
     const minG = la.period === "career" ? 20 : la.period === "last" ? Math.min(+$("laN").value, 3) : 5;
-    ents = ents.filter(e => e.n >= minG && e.min / e.n >= +$("laMin").value);
+    // highlighted players always stay on the plot, even below the games / minutes filter
+    ents = ents.filter(e => la.hi.has(e.id) || (e.n >= minG && e.min / e.n >= +$("laMin").value));
   }
   const keep = es => la.mode !== "players" ? es : es.filter(e => e.n >= (la.period === "career" ? 20 : la.period === "last" ? Math.min(+$("laN").value, 3) : 5) && e.min / e.n >= +$("laMin").value);
   const [mx, my] = [M[la.x], M[la.y]];
